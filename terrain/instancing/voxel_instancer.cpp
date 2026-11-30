@@ -3122,6 +3122,7 @@ Node3D *VoxelInstancer::convert_to_nodes(const uint32_t flags) const {
 				if ((flags & NODE_CONVERSION_DUPLICATE_MULTIMESHES) != 0) {
 					Ref<MultiMesh> multimesh_copy = src_multimesh->duplicate();
 					multimesh_copy->set_mesh(mesh);
+					multimesh = multimesh_copy;
 				} else {
 					multimesh = src_multimesh;
 				}
