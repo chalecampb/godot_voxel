@@ -11,6 +11,7 @@
 #include "../../util/godot/classes/multimesh.h"
 #include "../../util/godot/classes/node.h"
 #include "../../util/godot/classes/ref_counted.h"
+#include "../../util/godot/classes/rendering_server.h"
 #include "../../util/godot/classes/resource_saver.h"
 #include "../../util/godot/classes/time.h"
 #include "../../util/godot/classes/viewport.h"
@@ -3005,6 +3006,82 @@ int VoxelInstancer::debug_get_block_count() const {
 	return _blocks.size();
 }
 
+// Read-only query: returns the world-space transforms of the instances of one layer whose origin lies inside
+// `area_world`. Multimesh instances are decoded from the raw buffer (`multimesh_get_buffer`) rather than from the typed
+// per-instance accessors, because the latter return identity/zero when the dummy (headless) renderer is in use, whereas
+// the buffer round-trips on every renderer. Scene instances are read from their nodes.
+// The multimesh buffer layout is transform (12 floats, 3x4 row-major) followed by color (4 floats, if enabled) and
+// custom data (4 floats, if enabled).
+Array VoxelInstancer::query_instance_transforms(const int layer_id, const AABB area_world) const {
+	ZN_PROFILE_SCOPE();
+
+	Array result;
+
+	const auto layer_it = _layers.find(layer_id);
+	ERR_FAIL_COND_V_MSG(layer_it == _layers.end(), result, "Unknown layer ID");
+	const Layer &layer = layer_it->second;
+
+	const Transform3D parent_transform = is_inside_tree() ? get_global_transform() : get_transform();
+	const int block_size = (1 << _parent_mesh_block_size_po2) << layer.lod_index;
+
+	for (const auto &block_entry : layer.blocks) {
+		const Block &block = *_blocks[block_entry.second];
+
+		const Transform3D block_transform =
+				parent_transform * Transform3D(Basis(), Vector3(block.grid_position * block_size));
+
+		// Skip blocks that cannot intersect the area
+		const AABB block_aabb_world =
+				block_transform.xform(AABB(Vector3(), Vector3(block_size, block_size, block_size)));
+		if (!block_aabb_world.intersects(area_world)) {
+			continue;
+		}
+
+		for (const SceneInstance &si : block.scene_instances) {
+			if (si.root == nullptr || !si.root->is_inside_tree()) {
+				continue;
+			}
+			const Transform3D t = si.root->get_global_transform();
+			if (area_world.has_point(t.origin)) {
+				result.push_back(t);
+			}
+		}
+
+		if (!block.multimesh_instance.is_valid()) {
+			continue;
+		}
+		Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
+		if (multimesh.is_null()) {
+			continue;
+		}
+
+		ERR_CONTINUE(multimesh->get_transform_format() != MultiMesh::TRANSFORM_3D);
+		const int stride = 12 + (multimesh->is_using_colors() ? 4 : 0) + (multimesh->is_using_custom_data() ? 4 : 0);
+
+		const PackedFloat32Array buffer = RenderingServer::get_singleton()->multimesh_get_buffer(multimesh->get_rid());
+		int count = buffer.size() / stride;
+		if (multimesh->get_instance_count() > 0) {
+			// Renderers that track instances: honor the visible count (instances are removed by hiding the tail).
+			count = math::min(count, zylann::godot::get_visible_instance_count(**multimesh));
+		}
+		// Otherwise the dummy renderer does not track instance/visible counts, the buffer is all we have.
+
+		const float *r = buffer.ptr();
+		for (int i = 0; i < count; ++i) {
+			const float *f = r + i * stride;
+			const Transform3D local(
+					Basis(f[0], f[1], f[2], f[4], f[5], f[6], f[8], f[9], f[10]), Vector3(f[3], f[7], f[11])
+			);
+			const Transform3D t = block_transform * local;
+			if (area_world.has_point(t.origin)) {
+				result.push_back(t);
+			}
+		}
+	}
+
+	return result;
+}
+
 void VoxelInstancer::debug_get_instance_counts(StdUnorderedMap<uint32_t, uint32_t> &counts_per_layer) const {
 	ZN_PROFILE_SCOPE();
 
@@ -3336,6 +3413,11 @@ void VoxelInstancer::_bind_methods() {
 
 	ClassDB::bind_method(
 			D_METHOD("remove_instances_in_sphere", "center", "radius"), &VoxelInstancer::remove_instances_in_sphere
+	);
+
+	ClassDB::bind_method(
+			D_METHOD("query_instance_transforms", "layer_id", "area_world"),
+			&VoxelInstancer::query_instance_transforms
 	);
 
 	ClassDB::bind_method(D_METHOD("debug_get_block_count"), &VoxelInstancer::debug_get_block_count);
