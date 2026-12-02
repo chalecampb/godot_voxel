@@ -73,6 +73,7 @@
 #include "terrain/instancing/voxel_instance_library_multimesh_item.h"
 #include "terrain/instancing/voxel_instance_library_scene_item.h"
 #include "terrain/instancing/voxel_instancer.h"
+#include "terrain/instancing/voxel_instancer_exclusion_volume.h"
 #include "terrain/instancing/voxel_instancer_rigidbody.h"
 #endif
 
@@ -353,6 +354,7 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<VoxelInstanceLibrarySceneItem>();
 		ClassDB::register_class<VoxelInstanceGenerator>();
 
+		ClassDB::register_class<VoxelInstancerExclusionVolume>();
 		ClassDB::register_class<VoxelInstancer>();
 		ClassDB::register_class<VoxelInstanceComponent>();
 		ClassDB::register_abstract_class<VoxelInstancerRigidBody>();

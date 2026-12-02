@@ -11,6 +11,7 @@ I try to minimize breaking changes, but there are usually a few in each release 
 -------------------------------
 
 - Improvements
+    - `VoxelInstancer`: added exclusion volumes, which filter generated or loaded instances at publication and refresh resident blocks when volumes change
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
 
 - Fixes
