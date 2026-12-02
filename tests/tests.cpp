@@ -19,6 +19,7 @@
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_lod_mesh_update_scheduling.h"
+#include "voxel/test_instancer_exclusion.h"
 #include "voxel/test_multimesh_instance_decode.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
@@ -212,6 +213,11 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_instance_generator_geometry_seeding_layer_decorrelation);
 	VOXEL_TEST(test_instance_generator_geometry_seeding_density);
 	VOXEL_TEST(test_instance_generator_geometry_seeding_modes);
+	VOXEL_TEST(test_instancer_exclusion_membership);
+	VOXEL_TEST(test_instancer_exclusion_index_cells);
+	VOXEL_TEST(test_instancer_exclusion_filter_preserves_order);
+	VOXEL_TEST(test_instancer_exclusion_refresh_queue);
+	VOXEL_TEST(test_instancer_exclusion_stale_result_rejected);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
