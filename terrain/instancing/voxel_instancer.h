@@ -122,6 +122,9 @@ public:
 
 	Dictionary debug_get_exclusion_stats() const;
 	void debug_reset_exclusion_stats();
+	// Read-only. Returns world-space Transform3D of every instance of the layer whose origin is inside the area.
+	// Works with any renderer, including the dummy (headless) one. Main thread only.
+	Array query_instance_transforms(const int layer_id, const AABB area_world) const;
 
 	enum NodeConversionFlags {
 		NODE_CONVERSION_DUPLICATE_MESHES = 1 << 0,

@@ -14,6 +14,7 @@ I try to minimize breaking changes, but there are usually a few in each release 
     - `VoxelInstancer`: added exclusion volumes, which filter generated or loaded instances at publication and refresh resident blocks when volumes change
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
     - `VoxelInstanceGenerator`: added `geometry_seeding_enabled`, making instances on unchanged geometry reproducible when a block is regenerated after an edit
+    - `VoxelInstancer`: added `query_instance_transforms()` to read back the world-space transforms of a layer's instances inside an area, on any renderer (including headless)
 
 - Fixes
     - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
