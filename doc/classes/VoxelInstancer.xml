@@ -56,6 +56,17 @@
 			<description>
 			</description>
 		</method>
+		<method name="query_instance_transforms" qualifiers="const">
+			<return type="Array" />
+			<param index="0" name="layer_id" type="int" />
+			<param index="1" name="area_world" type="AABB" />
+			<description>
+				Returns the world-space [Transform3D] of every instance of the layer [param layer_id] whose origin lies inside [param area_world] (boundary included). Blocks that cannot intersect the area are skipped.
+				The order of the returned transforms is unspecified.
+				This is a read-only query on the main thread. It works with any renderer, including the dummy (headless) one, because MultiMesh instances are decoded from the raw MultiMesh buffer rather than from per-instance accessors. Scene instances are read from their nodes.
+				An unknown [param layer_id] reports an error and returns an empty array.
+			</description>
+		</method>
 		<method name="remove_instances_in_sphere">
 			<return type="void" />
 			<param index="0" name="center" type="Vector3" />
