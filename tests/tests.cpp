@@ -198,6 +198,13 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_reproduces_unchanged_triangles);
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+	VOXEL_TEST(test_instance_generator_geometry_seeding_survives_sdf_edit);
+#endif
+	VOXEL_TEST(test_instance_generator_geometry_seeding_layer_decorrelation);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_density);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_modes);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
