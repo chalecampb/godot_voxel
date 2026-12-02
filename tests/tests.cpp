@@ -29,6 +29,7 @@
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
 #include "voxel/test_voxel_graph.h"
+#include "voxel/test_instancer_conversion.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_mesher_cubes.h"
 
@@ -221,6 +222,8 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_instancer_exclusion_filter_preserves_order);
 	VOXEL_TEST(test_instancer_exclusion_refresh_queue);
 	VOXEL_TEST(test_instancer_exclusion_stale_result_rejected);
+	VOXEL_TEST(test_instancer_conversion_duplicates_multimesh);
+	VOXEL_TEST(test_instancer_conversion_shares_multimesh);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);

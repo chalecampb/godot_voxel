@@ -23,6 +23,7 @@
 #include "../fixed_lod/voxel_terrain.h"
 #include "../variable_lod/voxel_lod_terrain.h"
 #include "generate_instances_block_task.h"
+#include "instancer_conversion.h"
 #include "instancer_quick_reloading_cache.h"
 #include "load_instance_block_task.h"
 #include "instance_transform_query.h"
@@ -3241,13 +3242,9 @@ Node3D *VoxelInstancer::convert_to_nodes(const uint32_t flags) const {
 					mesh = src_mesh;
 				}
 
-				Ref<MultiMesh> multimesh;
-				if ((flags & NODE_CONVERSION_DUPLICATE_MULTIMESHES) != 0) {
-					Ref<MultiMesh> multimesh_copy = src_multimesh->duplicate();
-					multimesh_copy->set_mesh(mesh);
-				} else {
-					multimesh = src_multimesh;
-				}
+				const Ref<MultiMesh> multimesh = get_multimesh_for_node_conversion(
+						src_multimesh, mesh, (flags & NODE_CONVERSION_DUPLICATE_MULTIMESHES) != 0
+				);
 
 				MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 				mmi->set_multimesh(multimesh);
