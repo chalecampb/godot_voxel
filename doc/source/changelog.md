@@ -14,6 +14,7 @@ I try to minimize breaking changes, but there are usually a few in each release 
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
 
 - Fixes
+    - `VoxelInstancer`: fixed `convert_to_nodes()` giving converted nodes an empty MultiMesh when `NODE_CONVERSION_DUPLICATE_MULTIMESHES` is set
     - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
     - Fixed crash on exit when mesh blocks were still queued for destruction (they pushed tasks to an already destroyed task runner)
     - `VoxelBlockyTypeLibrary`: fixed new types sometimes not getting registered in the ID list, if vacant entries already existed (#891)
