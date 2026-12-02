@@ -1,8 +1,13 @@
 #include "test_voxel_instancer.h"
 #include "../../generators/voxel_generator.h"
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+#include "../../meshers/transvoxel/voxel_mesher_transvoxel.h"
+#endif
+#include "../../storage/voxel_buffer.h"
 #include "../../streams/instance_data.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
 #include "../../util/godot/classes/array_mesh.h"
+#include "../../util/godot/classes/fast_noise_lite.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/conv.h"
 #include "../../util/testing/test_macros.h"
@@ -217,6 +222,392 @@ void test_instance_generator_material_filter_issue774() {
 	);
 
 	ZN_TEST_ASSERT(transforms.size() > 0);
+}
+
+namespace {
+namespace geometry_seeding {
+
+// A grid mesh of 1x1 quads, two triangles per quad, with a deterministic height field. The "edited" variant displaces
+// a disc, adds extra triangles at the start of the index buffer and rotates the vertex order of every other triangle.
+// That is everything a mesh can do between two generations of the same block, except for changing unrelated geometry.
+
+enum MeshVariant { VARIANT_ORIGINAL, VARIANT_EDITED, VARIANT_FLAT };
+
+constexpr int QUADS = 16;
+constexpr float DISC_RADIUS = 3.f;
+constexpr float DISC_CENTER_X = 8.f;
+constexpr float DISC_CENTER_Z = 8.f;
+constexpr unsigned int EXTRA_TRIANGLE_COUNT = 20;
+
+float height_original(const float x, const float z) {
+	return 0.4f * Math::sin(0.7f * x) + 0.3f * Math::cos(0.5f * z) + 0.05f * x;
+}
+
+float height_edited(const float x, const float z) {
+	float h = height_original(x, z);
+	const float dx = x - DISC_CENTER_X;
+	const float dz = z - DISC_CENTER_Z;
+	if (dx * dx + dz * dz < DISC_RADIUS * DISC_RADIUS) {
+		h += 0.5f;
+	}
+	return h;
+}
+
+float height_of(const MeshVariant variant, const float x, const float z) {
+	switch (variant) {
+		case VARIANT_ORIGINAL:
+			return height_original(x, z);
+		case VARIANT_EDITED:
+			return height_edited(x, z);
+		default:
+			return 0.f;
+	}
+}
+
+struct GridMesh {
+	Array arrays;
+	PackedVector3Array vertices;
+	PackedVector3Array normals;
+};
+
+GridMesh make_grid_mesh(const MeshVariant variant, const int quads) {
+	GridMesh mesh;
+	const int stride = quads + 1;
+
+	mesh.vertices.resize(stride * stride);
+	mesh.normals.resize(stride * stride);
+	for (int z = 0; z < stride; ++z) {
+		for (int x = 0; x < stride; ++x) {
+			const float fx = x;
+			const float fz = z;
+			const float eps = 0.01f;
+			const float dhdx = (height_of(variant, fx + eps, fz) - height_of(variant, fx - eps, fz)) / (2.f * eps);
+			const float dhdz = (height_of(variant, fx, fz + eps) - height_of(variant, fx, fz - eps)) / (2.f * eps);
+			mesh.vertices.set(z * stride + x, Vector3(fx, height_of(variant, fx, fz), fz));
+			mesh.normals.set(z * stride + x, Vector3(-dhdx, 1.f, -dhdz).normalized());
+		}
+	}
+
+	PackedInt32Array indices;
+	if (variant == VARIANT_EDITED) {
+		// Extra triangles (duplicates of a triangle inside the disc) at the start of the index buffer
+		for (unsigned int i = 0; i < EXTRA_TRIANGLE_COUNT; ++i) {
+			indices.push_back(7 * stride + 7);
+			indices.push_back(7 * stride + 8);
+			indices.push_back(8 * stride + 7);
+		}
+	}
+	for (int qz = 0; qz < quads; ++qz) {
+		for (int qx = 0; qx < quads; ++qx) {
+			const int a = qz * stride + qx;
+			const int b = a + 1;
+			const int c = a + stride;
+			const int d = c + 1;
+			if (variant == VARIANT_EDITED && ((qx + qz) & 1) == 1) {
+				// Same triangles, rotated vertex order
+				indices.push_back(b);
+				indices.push_back(c);
+				indices.push_back(a);
+				indices.push_back(d);
+				indices.push_back(c);
+				indices.push_back(b);
+			} else {
+				indices.push_back(a);
+				indices.push_back(b);
+				indices.push_back(c);
+				indices.push_back(b);
+				indices.push_back(d);
+				indices.push_back(c);
+			}
+		}
+	}
+
+	mesh.arrays.resize(ArrayMesh::ARRAY_MAX);
+	mesh.arrays[ArrayMesh::ARRAY_VERTEX] = mesh.vertices;
+	mesh.arrays[ArrayMesh::ARRAY_NORMAL] = mesh.normals;
+	mesh.arrays[ArrayMesh::ARRAY_INDEX] = indices;
+	return mesh;
+}
+
+// Vertices whose position or normal differ between the two meshes
+StdVector<bool> find_changed_vertices(const GridMesh &a, const GridMesh &b) {
+	StdVector<bool> changed;
+	ZN_TEST_ASSERT(a.vertices.size() == b.vertices.size());
+	for (int i = 0; i < a.vertices.size(); ++i) {
+		changed.push_back(a.vertices[i] != b.vertices[i] || a.normals[i] != b.normals[i]);
+	}
+	return changed;
+}
+
+bool is_vertex_changed(const StdVector<bool> &changed, const int x, const int z) {
+	return changed[z * (QUADS + 1) + x];
+}
+
+bool is_origin_in_changed_quad(const StdVector<bool> &changed, const Transform3f &t) {
+	const int qx = math::clamp(int(Math::floor(t.origin.x)), 0, QUADS - 1);
+	const int qz = math::clamp(int(Math::floor(t.origin.z)), 0, QUADS - 1);
+	return is_vertex_changed(changed, qx, qz) || is_vertex_changed(changed, qx + 1, qz) ||
+			is_vertex_changed(changed, qx, qz + 1) || is_vertex_changed(changed, qx + 1, qz + 1);
+}
+
+bool is_origin_on_changed_vertex(const StdVector<bool> &changed, const Transform3f &t) {
+	const int x = math::clamp(int(Math::round(t.origin.x)), 0, QUADS);
+	const int z = math::clamp(int(Math::round(t.origin.z)), 0, QUADS);
+	return is_vertex_changed(changed, x, z);
+}
+
+bool same_bits(const Transform3f &a, const Transform3f &b) {
+	return memcmp(&a, &b, sizeof(Transform3f)) == 0;
+}
+
+bool contains_bits(const StdVector<Transform3f> &transforms, const Transform3f &t) {
+	for (const Transform3f &other : transforms) {
+		if (same_bits(other, t)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool same_origin_bits(const Transform3f &a, const Transform3f &b) {
+	return memcmp(&a.origin, &b.origin, sizeof(Vector3f)) == 0;
+}
+
+// Generator with every per-candidate random draw enabled
+Ref<VoxelInstanceGenerator> make_generator(const VoxelInstanceGenerator::EmitMode emit_mode, const float density) {
+	Ref<VoxelInstanceGenerator> generator;
+	generator.instantiate();
+	generator->set_emit_mode(emit_mode);
+	generator->set_density(density);
+	generator->set_random_rotation(true);
+	generator->set_min_scale(0.7f);
+	generator->set_max_scale(1.3f);
+	generator->set_geometry_seeding_enabled(true);
+	return generator;
+}
+
+void enable_noise_and_slope_falloff(VoxelInstanceGenerator &generator) {
+	Ref<FastNoiseLite> noise;
+	noise.instantiate();
+	noise->set_seed(7);
+	noise->set_frequency(0.2f);
+	generator.set_noise(noise);
+	generator.set_noise_dimension(VoxelInstanceGenerator::DIMENSION_2D);
+	generator.set_noise_falloff(0.5f);
+	generator.set_min_slope_degrees(0.f);
+	generator.set_max_slope_degrees(20.f);
+	generator.set_max_slope_falloff_degrees(8.f);
+}
+
+StdVector<Transform3f> generate(
+		VoxelInstanceGenerator &generator,
+		const Array &arrays,
+		const int layer_id,
+		const float block_size
+) {
+	StdVector<Transform3f> transforms;
+	generator.generate_transforms(
+			transforms,
+			Vector3i(0, 0, 0),
+			0,
+			layer_id,
+			arrays,
+			-1,
+			-1,
+			UP_MODE_POSITIVE_Y,
+			0xff,
+			block_size,
+			Ref<VoxelGenerator>()
+	);
+	return transforms;
+}
+
+// Asserts that every transform of `a` and `b` which does not come from changed geometry exists bit-identically in the
+// other set. Returns the number of unchanged transforms found in `a`.
+template <typename TIsChanged>
+unsigned int assert_unchanged_transforms_match(
+		const StdVector<Transform3f> &a,
+		const StdVector<Transform3f> &b,
+		TIsChanged is_changed
+) {
+	unsigned int unchanged_count = 0;
+	for (const Transform3f &t : a) {
+		if (!is_changed(t)) {
+			++unchanged_count;
+			ZN_TEST_ASSERT(contains_bits(b, t));
+		}
+	}
+	for (const Transform3f &t : b) {
+		if (!is_changed(t)) {
+			ZN_TEST_ASSERT(contains_bits(a, t));
+		}
+	}
+	return unchanged_count;
+}
+
+} // namespace geometry_seeding
+} // namespace
+
+// Generating a block again after its mesh changed elsewhere must reproduce every instance on unchanged triangles.
+void test_instance_generator_geometry_seeding_reproduces_unchanged_triangles() {
+	using namespace geometry_seeding;
+
+	const GridMesh mesh_a = make_grid_mesh(VARIANT_ORIGINAL, QUADS);
+	const GridMesh mesh_b = make_grid_mesh(VARIANT_EDITED, QUADS);
+	const StdVector<bool> changed = find_changed_vertices(mesh_a, mesh_b);
+
+	Ref<VoxelInstanceGenerator> generator = make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, 8.f);
+	enable_noise_and_slope_falloff(**generator);
+
+	const StdVector<Transform3f> a = generate(**generator, mesh_a.arrays, 1, 16.f);
+	const StdVector<Transform3f> b = generate(**generator, mesh_b.arrays, 1, 16.f);
+	ZN_TEST_ASSERT(a.size() > 50);
+
+	const unsigned int unchanged_count = assert_unchanged_transforms_match(a, b, [&changed](const Transform3f &t) {
+		return is_origin_in_changed_quad(changed, t);
+	});
+	// Make sure the check had something to compare, and that the edit really changed something
+	ZN_TEST_ASSERT(unchanged_count > 50);
+	ZN_TEST_ASSERT(unchanged_count < a.size());
+}
+
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+
+// Same guarantee with a real mesher: an SDF edit only changes instances near the edit.
+void test_instance_generator_geometry_seeding_survives_sdf_edit() {
+	struct L {
+		static Array build_surface_arrays(const bool carve, const Vector3 sphere_center, const float sphere_radius) {
+			VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+			voxels.create(Vector3iUtil::create(34));
+			Vector3i pos;
+			for (pos.z = 0; pos.z < voxels.get_size().z; ++pos.z) {
+				for (pos.x = 0; pos.x < voxels.get_size().x; ++pos.x) {
+					for (pos.y = 0; pos.y < voxels.get_size().y; ++pos.y) {
+						// Gently sloped plane
+						float sd = (float(pos.y) - (17.3f + 0.12f * float(pos.x))) * 0.99f;
+						if (carve) {
+							const float d = (Vector3(pos) - sphere_center).length();
+							sd = math::max(sd, sphere_radius - d);
+						}
+						voxels.set_voxel_f(sd, pos, VoxelBuffer::CHANNEL_SDF);
+					}
+				}
+			}
+			Ref<VoxelMesherTransvoxel> mesher;
+			mesher.instantiate();
+			VoxelMesher::Output output;
+			mesher->build(output, VoxelMesher::Input{ voxels, nullptr, Vector3i(), 0, false, false, false });
+			ZN_TEST_ASSERT(!VoxelMesher::is_mesh_empty(output.surfaces));
+			return output.surfaces[0].arrays;
+		}
+	};
+
+	using namespace geometry_seeding;
+
+	const float radius = 3.f;
+	const Vector3 center_in_voxels(17.f, 19.f, 17.f);
+	// Mesh coordinates are relative to the block origin, which is offset by the mesher's minimum padding
+	const Vector3 center = center_in_voxels - Vector3(1, 1, 1);
+
+	const Array arrays_a = L::build_surface_arrays(false, center_in_voxels, radius);
+	const Array arrays_b = L::build_surface_arrays(true, center_in_voxels, radius);
+
+	Ref<VoxelInstanceGenerator> generator = make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, 6.f);
+	enable_noise_and_slope_falloff(**generator);
+
+	const StdVector<Transform3f> a = generate(**generator, arrays_a, 1, 32.f);
+	const StdVector<Transform3f> b = generate(**generator, arrays_b, 1, 32.f);
+	ZN_TEST_ASSERT(a.size() > 100);
+
+	const float safe_distance = radius + 3.f;
+	const unsigned int unchanged_count =
+			assert_unchanged_transforms_match(a, b, [center, safe_distance](const Transform3f &t) {
+				// "Changed" is everything that is not provably far from the edit
+				return (to_vec3(t.origin) - center).length() <= safe_distance;
+			});
+	ZN_TEST_ASSERT(unchanged_count > 100);
+	ZN_TEST_ASSERT(unchanged_count < a.size());
+}
+
+#endif // VOXEL_ENABLE_SMOOTH_MESHING
+
+// The seed must include the layer, so layers sharing a mesh do not place instances at the same spots.
+void test_instance_generator_geometry_seeding_layer_decorrelation() {
+	using namespace geometry_seeding;
+
+	const GridMesh mesh = make_grid_mesh(VARIANT_ORIGINAL, QUADS);
+	Ref<VoxelInstanceGenerator> generator = make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, 2.f);
+
+	const StdVector<Transform3f> layer1 = generate(**generator, mesh.arrays, 1, 16.f);
+	const StdVector<Transform3f> layer2 = generate(**generator, mesh.arrays, 2, 16.f);
+	ZN_TEST_ASSERT(layer1.size() > 100);
+	ZN_TEST_ASSERT(layer2.size() > 100);
+
+	unsigned int shared_count = 0;
+	for (const Transform3f &t1 : layer1) {
+		for (const Transform3f &t2 : layer2) {
+			if (same_origin_bits(t1, t2)) {
+				++shared_count;
+				break;
+			}
+		}
+	}
+	ZN_TEST_ASSERT(shared_count * 20 < layer1.size());
+}
+
+// On average, the instance count follows the density.
+void test_instance_generator_geometry_seeding_density() {
+	using namespace geometry_seeding;
+
+	const int quads = 64;
+	const GridMesh mesh = make_grid_mesh(VARIANT_FLAT, quads);
+	const float density = 0.5f;
+	Ref<VoxelInstanceGenerator> generator = make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, density);
+
+	const StdVector<Transform3f> transforms = generate(**generator, mesh.arrays, 1, float(quads));
+	const float expected = float(quads * quads) * density;
+	ZN_TEST_ASSERT(Math::abs(float(transforms.size()) - expected) <= 0.03f * expected);
+}
+
+// The other emit modes: unchanged elements are reproduced, and the fast mode falls back to the per-triangle path.
+void test_instance_generator_geometry_seeding_modes() {
+	using namespace geometry_seeding;
+
+	const GridMesh mesh_a = make_grid_mesh(VARIANT_ORIGINAL, QUADS);
+	const GridMesh mesh_b = make_grid_mesh(VARIANT_EDITED, QUADS);
+	const StdVector<bool> changed = find_changed_vertices(mesh_a, mesh_b);
+
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(VoxelInstanceGenerator::EMIT_FROM_VERTICES, 0.5f);
+		const StdVector<Transform3f> a = generate(**generator, mesh_a.arrays, 1, 16.f);
+		const StdVector<Transform3f> b = generate(**generator, mesh_b.arrays, 1, 16.f);
+		ZN_TEST_ASSERT(a.size() > 20);
+		const unsigned int unchanged_count = assert_unchanged_transforms_match(a, b, [&changed](const Transform3f &t) {
+			return is_origin_on_changed_vertex(changed, t);
+		});
+		ZN_TEST_ASSERT(unchanged_count > 20);
+	}
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(VoxelInstanceGenerator::EMIT_ONE_PER_TRIANGLE, 1.f);
+		const StdVector<Transform3f> a = generate(**generator, mesh_a.arrays, 1, 16.f);
+		const StdVector<Transform3f> b = generate(**generator, mesh_b.arrays, 1, 16.f);
+		ZN_TEST_ASSERT(a.size() > 100);
+		const unsigned int unchanged_count = assert_unchanged_transforms_match(a, b, [&changed](const Transform3f &t) {
+			return is_origin_in_changed_quad(changed, t);
+		});
+		ZN_TEST_ASSERT(unchanged_count > 100);
+	}
+	{
+		Ref<VoxelInstanceGenerator> fast = make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES_FAST, 2.f);
+		Ref<VoxelInstanceGenerator> faces = make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, 2.f);
+		const StdVector<Transform3f> from_fast = generate(**fast, mesh_a.arrays, 1, 16.f);
+		const StdVector<Transform3f> from_faces = generate(**faces, mesh_a.arrays, 1, 16.f);
+		ZN_TEST_ASSERT(from_faces.size() > 50);
+		ZN_TEST_ASSERT(from_fast.size() == from_faces.size());
+		for (unsigned int i = 0; i < from_fast.size(); ++i) {
+			ZN_TEST_ASSERT(same_bits(from_fast[i], from_faces[i]));
+		}
+	}
 }
 
 } // namespace zylann::voxel::tests
