@@ -19,6 +19,7 @@
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_lod_mesh_update_scheduling.h"
+#include "voxel/test_multimesh_instance_decode.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
@@ -197,6 +198,12 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_transvoxel_issue772);
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
+	VOXEL_TEST(test_multimesh_instance_stride);
+	VOXEL_TEST(test_multimesh_decode_plain_stride);
+	VOXEL_TEST(test_multimesh_decode_skips_color_and_custom_data);
+	VOXEL_TEST(test_multimesh_decode_stride_16_sentinel);
+	VOXEL_TEST(test_multimesh_decode_empty_input);
+	VOXEL_TEST(test_multimesh_decode_clamps_count_to_buffer);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 	VOXEL_TEST(test_instance_generator_geometry_seeding_reproduces_unchanged_triangles);
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
