@@ -12,6 +12,7 @@ I try to minimize breaking changes, but there are usually a few in each release 
 
 - Improvements
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
+    - `VoxelInstancer`: added `query_instance_transforms()` to read back the world-space transforms of a layer's instances inside an area, on any renderer (including headless)
 
 - Fixes
     - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
