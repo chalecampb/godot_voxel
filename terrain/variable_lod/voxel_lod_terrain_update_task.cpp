@@ -304,6 +304,34 @@ void send_mesh_requests(
 	ZN_ASSERT(data_ptr != nullptr);
 	const VoxelData &data = *data_ptr;
 
+	// Stamp the whole pending batch while both edit queues are known to be drained.
+	// If an edit arrives after these locks are released, its publisher clears the affected ticket before
+	// adding the dirty notification. Keep the pending vectors intact when either queue still has work.
+	{
+		MutexLock edit_lock(state.edit_notifications.mutex);
+		MutexLock generated_lock(state.changed_generated_areas_mutex);
+		if (state.edit_notifications.edited_voxel_areas_lod0.size() != 0 || state.changed_generated_areas.size() != 0) {
+			return;
+		}
+		const unsigned int pending_lod_count = data.get_lod_count();
+		for (unsigned int lod_index = 0; lod_index < pending_lod_count; ++lod_index) {
+			VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+			for (VoxelLodTerrainUpdateData::MeshToUpdate &mesh_to_update : lod.mesh_blocks_pending_update) {
+				auto mesh_block_it = lod.mesh_map_state.map.find(mesh_to_update.position);
+				if (mesh_block_it == lod.mesh_map_state.map.end()) {
+					continue;
+				}
+				VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = mesh_block_it->second;
+				mesh_to_update.collision_request_ticket = 0;
+				if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_CLIPBOX &&
+						settings.collision_enabled && mesh_block.collision_viewers.get() > 0) {
+					mesh_to_update.collision_request_ticket = state.collision_request_tickets.issue();
+				}
+				mesh_block.expected_collision_ticket.store(mesh_to_update.collision_request_ticket);
+			}
+		}
+	}
+
 	const int data_block_size = data.get_block_size();
 	const int mesh_block_size = 1 << settings.mesh_block_size_po2;
 	const int render_to_data_factor = mesh_block_size / data_block_size;
@@ -315,7 +343,7 @@ void send_mesh_requests(
 
 		for (unsigned int bi = 0; bi < lod.mesh_blocks_pending_update.size(); ++bi) {
 			ZN_PROFILE_SCOPE();
-			const VoxelLodTerrainUpdateData::MeshToUpdate &mesh_to_update = lod.mesh_blocks_pending_update[bi];
+			VoxelLodTerrainUpdateData::MeshToUpdate &mesh_to_update = lod.mesh_blocks_pending_update[bi];
 
 			auto mesh_block_it = lod.mesh_map_state.map.find(mesh_to_update.position);
 			// A block must have been allocated before we ask for a mesh update
@@ -339,6 +367,7 @@ void send_mesh_requests(
 			task->data = data_ptr;
 			task->require_visual = mesh_to_update.require_visual;
 			task->collision_hint = settings.collision_enabled;
+			task->collision_request_ticket = mesh_to_update.collision_request_ticket;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 			task->detail_texture_settings = settings.detail_texture_settings;
 			task->detail_texture_generator_override = settings.detail_texture_generator_override;
@@ -574,6 +603,9 @@ void process_changed_generated_areas(
 
 	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
 		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		const VoxelLodTerrainUpdateTask::MeshUpdatePolicy mesh_update_policy = lod_index == 0
+				? VoxelLodTerrainUpdateTask::MeshUpdatePolicy::REQUESTED
+				: VoxelLodTerrainUpdateTask::MeshUpdatePolicy::ACTIVE_ONLY;
 
 		for (auto box_it = state.changed_generated_areas.begin(); box_it != state.changed_generated_areas.end();
 			 ++box_it) {
@@ -584,14 +616,15 @@ void process_changed_generated_areas(
 
 			RWLockRead rlock(lod.mesh_map_state.map_lock);
 
-			bbox.for_each_cell_zxy([&lod](const Vector3i bpos) {
+			bbox.for_each_cell_zxy([&lod, mesh_update_policy](const Vector3i bpos) {
 				auto block_it = lod.mesh_map_state.map.find(bpos);
 				if (block_it != lod.mesh_map_state.map.end()) {
 					VoxelLodTerrainUpdateTask::schedule_mesh_update(
 							block_it->second,
 							bpos,
 							lod.mesh_blocks_pending_update,
-							block_it->second.mesh_viewers.get() > 0
+							block_it->second.mesh_viewers.get() > 0,
+							mesh_update_policy
 					);
 				}
 			});
@@ -630,7 +663,7 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 
 	static thread_local StdVector<Vector3i> tls_modified_lod0_blocks;
 	static thread_local StdVector<Box3i> tls_modified_voxel_areas_lod0;
-	// static thread_local StdVector<VoxelData::BlockLocation> tls_updated_block_locations;
+	static thread_local StdVector<VoxelData::BlockLocation> tls_resumed_block_locations;
 
 	tls_modified_lod0_blocks.clear();
 	tls_modified_voxel_areas_lod0.clear();
@@ -647,9 +680,11 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 		state.edit_notifications.edited_voxel_areas_lod0.clear();
 	}
 
-	// Update all data LODs
-	// tls_updated_block_locations.clear();
-	data.update_lods(to_span(tls_modified_lod0_blocks), nullptr);
+	// Update all data LODs. This also resumes cascades deferred by earlier calls, whose parents loaded since then. Only
+	// the LOD1+ blocks of those resumed cascades are reported in `tls_resumed_block_locations`, so ordinary edits schedule
+	// exactly the meshes they did before.
+	tls_resumed_block_locations.clear();
+	data.update_lods(to_span(tls_modified_lod0_blocks), nullptr, &tls_resumed_block_locations);
 
 	// Update affected meshes.
 	// TODO Optimize: trigger mesh updates at LOD0 earlier? There is a bit of latency due to doing all the mipping work
@@ -658,6 +693,8 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
 		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
 		const int mesh_block_size_at_lod = mesh_block_size << lod_index;
+		const MeshUpdatePolicy mesh_update_policy =
+				lod_index == 0 ? MeshUpdatePolicy::REQUESTED : MeshUpdatePolicy::ACTIVE_ONLY;
 
 		for (const Box3i voxel_box : tls_modified_voxel_areas_lod0) {
 			// Padding is required for edits near chunk borders, which can affect multiple meshes despite only affecting
@@ -665,7 +702,7 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 			const Box3i padded_voxel_box = voxel_box.padded(1);
 			const Box3i mesh_block_box = padded_voxel_box.downscaled(mesh_block_size_at_lod);
 
-			mesh_block_box.for_each_cell([&lod](Vector3i mesh_block_pos) {
+			mesh_block_box.for_each_cell([&lod, mesh_update_policy](Vector3i mesh_block_pos) {
 				auto mesh_block_it = lod.mesh_map_state.map.find(mesh_block_pos);
 				if (mesh_block_it != lod.mesh_map_state.map.end()) {
 					// If a mesh block state exists here, it will need an update.
@@ -674,27 +711,42 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 							mesh_block_it->second, //
 							mesh_block_pos, //
 							lod.mesh_blocks_pending_update, //
-							mesh_block_it->second.mesh_viewers.get() > 0 //
+							mesh_block_it->second.mesh_viewers.get() > 0, //
+							mesh_update_policy //
 					);
 				}
 			});
 		}
 	}
 
-	// -- Old logic based solely on updated data blocks, however doesn't account for padding (would have to force-edit
-	// around to simulate that, which isn't great).
-	// Schedule mesh updates at every affected LOD
-	// for (const VoxelData::BlockLocation loc : tls_updated_block_locations) {
-	// 	const Vector3i mesh_block_pos = math::floordiv(loc.position, data_to_mesh_factor);
-	// 	VoxelLodTerrainUpdateData::Lod &dst_lod = state.lods[loc.lod_index];
-	//
-	// 	auto mesh_block_it = dst_lod.mesh_map_state.map.find(mesh_block_pos);
-	// 	if (mesh_block_it != dst_lod.mesh_map_state.map.end()) {
-	// 		// If a mesh block state exists here, it will need an update.
-	// 		// If there is none, it will probably get created later when we come closer to it
-	// 		schedule_mesh_update(mesh_block_it->second, mesh_block_pos, dst_lod.blocks_pending_update);
-	// 	}
-	// }
+	// Blocks at LOD1 and above changed by a resumed deferred cascade. Their LOD0 extent is padded like edited areas, so
+	// neighbors sharing the border are also refreshed. Blocks at LOD0 are covered by the edited areas above.
+	for (const VoxelData::BlockLocation loc : tls_resumed_block_locations) {
+		if (loc.lod_index == 0) {
+			continue;
+		}
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[loc.lod_index];
+		const int mesh_block_size_at_lod = mesh_block_size << loc.lod_index;
+		const Vector3i block_min_voxel = loc.position << (data.get_block_size_po2() + loc.lod_index);
+		const int block_size_voxels = static_cast<int>(data.get_block_size() << loc.lod_index);
+		const Box3i block_voxel_box(block_min_voxel, Vector3iUtil::create(block_size_voxels));
+
+		const Box3i padded_voxel_box = block_voxel_box.padded(1 << loc.lod_index);
+		const Box3i mesh_block_box = padded_voxel_box.downscaled(mesh_block_size_at_lod);
+
+		mesh_block_box.for_each_cell([&lod](Vector3i mesh_block_pos) {
+			auto mesh_block_it = lod.mesh_map_state.map.find(mesh_block_pos);
+			if (mesh_block_it != lod.mesh_map_state.map.end()) {
+				// Same policy as edited areas. Mesh blocks that do not exist yet get built from the data later.
+				schedule_mesh_update( //
+						mesh_block_it->second, //
+						mesh_block_pos, //
+						lod.mesh_blocks_pending_update, //
+						mesh_block_it->second.mesh_viewers.get() > 0 //
+				);
+			}
+		});
+	}
 }
 
 uint8_t VoxelLodTerrainUpdateTask::get_transition_mask(

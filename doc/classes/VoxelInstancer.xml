@@ -9,6 +9,13 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="clear_exclusion_volumes">
+			<return type="void" />
+			<description>
+				Removes all exclusion volumes. Blocks that were affected by them generate their instances again.
+				Must be called from the main thread.
+			</description>
+		</method>
 		<method name="debug_dump_as_scene" qualifiers="const">
 			<return type="void" />
 			<param index="0" name="fpath" type="String" />
@@ -33,6 +40,16 @@
 			<description>
 			</description>
 		</method>
+		<method name="debug_get_exclusion_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns cumulative counters about exclusion volumes, as integers:
+				- [code]refiltered_blocks[/code]: number of blocks whose published instances were filtered after a change of volumes.
+				- [code]regenerated_blocks[/code]: number of blocks whose instances were generated again after a change of volumes.
+				- [code]filtered_instances[/code]: number of instances that were not published, or were removed, because they were inside a volume.
+				- [code]volume_tests[/code]: number of instance-in-volume tests performed.
+			</description>
+		</method>
 		<method name="debug_get_instance_counts" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
@@ -41,6 +58,12 @@
 		<method name="debug_is_draw_enabled" qualifiers="const">
 			<return type="bool" />
 			<description>
+			</description>
+		</method>
+		<method name="debug_reset_exclusion_stats">
+			<return type="void" />
+			<description>
+				Resets the counters returned by [method debug_get_exclusion_stats].
 			</description>
 		</method>
 		<method name="debug_set_draw_enabled">
@@ -56,6 +79,43 @@
 			<description>
 			</description>
 		</method>
+		<method name="get_exclusion_revision" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns a number that increases every time the set of exclusion volumes changes.
+			</description>
+		</method>
+		<method name="get_exclusion_volume_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of exclusion volumes.
+			</description>
+		</method>
+		<method name="get_pending_exclusion_refresh_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of blocks waiting to be refreshed after a change of exclusion volumes, plus the blocks currently being generated again because of it. It is zero when all blocks reflect the current volumes.
+			</description>
+		</method>
+		<method name="query_instance_transforms" qualifiers="const">
+			<return type="Array" />
+			<param index="0" name="layer_id" type="int" />
+			<param index="1" name="area_world" type="AABB" />
+			<description>
+				Returns the world-space [Transform3D] of every instance of the layer [param layer_id] whose origin lies inside [param area_world] (boundary included). Blocks that cannot intersect the area are skipped.
+				The order of the returned transforms is unspecified.
+				This is a read-only query on the main thread. It works with any renderer, including the dummy (headless) one, because MultiMesh instances are decoded from the raw MultiMesh buffer rather than from per-instance accessors. Scene instances are read from their nodes.
+				An unknown [param layer_id] reports an error and returns an empty array.
+			</description>
+		</method>
+		<method name="remove_exclusion_volume">
+			<return type="bool" />
+			<param index="0" name="key" type="int" />
+			<description>
+				Removes the exclusion volume using the given key. Returns [code]true[/code] if there was one. Blocks that it affected generate their instances again, which brings back the instances it was hiding.
+				Must be called from the main thread.
+			</description>
+		</method>
 		<method name="remove_instances_in_sphere">
 			<return type="void" />
 			<param index="0" name="center" type="Vector3" />
@@ -64,10 +124,25 @@
 				Removes all instances having their origin inside the given sphere. Coordinates are local to the instancer.
 			</description>
 		</method>
+		<method name="set_exclusion_volume">
+			<return type="int" enum="Error" />
+			<param index="0" name="key" type="int" />
+			<param index="1" name="volume" type="VoxelInstancerExclusionVolume" />
+			<description>
+				Adds an exclusion volume, or replaces the one using the same key. Instances whose origin is inside a volume are not published, whether they were generated, loaded from a stream, or already visible. Volumes apply to the instancer, in its local space. They are not saved.
+				The volume is copied, so modifying it afterwards has no effect on the instancer.
+				Returns [constant @GlobalScope.ERR_INVALID_PARAMETER] and changes nothing if the volume is null, is not valid (see [method VoxelInstancerExclusionVolume.is_valid]), or covers too many blocks.
+				Blocks that are already loaded are updated progressively (see [member exclusion_refresh_blocks_per_frame]).
+				Must be called from the main thread.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="collision_update_budget_microseconds" type="int" setter="set_collision_update_budget_microseconds" getter="get_collision_update_budget_microseconds" default="500">
 			Hints the maximum time that should be spent updating collisions that are based on distance (see [member VoxelInstanceLibraryMultiMeshItem.collision_distance]). This time can still be exceeded if an operation takes longer, but then no further processing will occur until next frame.
+		</member>
+		<member name="exclusion_refresh_blocks_per_frame" type="int" setter="set_exclusion_refresh_blocks_per_frame" getter="get_exclusion_refresh_blocks_per_frame" default="16">
+			Maximum number of blocks that are refreshed per frame after a change of exclusion volumes.
 		</member>
 		<member name="fading_duration" type="float" setter="set_fading_duration" getter="get_fading_duration" default="0.3">
 			How long it takes for fading to complete, in seconds (same for fading in and out). Used when [member fading_enabled] is active.

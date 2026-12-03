@@ -12,6 +12,7 @@
 #include "../../util/math/box3i.h"
 #include "../../util/memory/memory.h"
 #include "instance_library_item_listener.h"
+#include "instancer_exclusion_index.h"
 #include "up_mode.h"
 
 #ifdef TOOLS_ENABLED
@@ -44,6 +45,7 @@ class VoxelInstanceLibraryItem;
 class VoxelInstanceLibrarySceneItem;
 class VoxelInstanceLibraryMultiMeshItem;
 class VoxelTool;
+class VoxelInstancerExclusionVolume;
 class SaveBlockDataTask;
 class BufferedTaskScheduler;
 struct InstanceBlockData;
@@ -100,6 +102,29 @@ public:
 	);
 
 	void remove_instances_in_sphere(const Vector3 p_center, const float p_radius);
+
+	// Exclusion volumes. Instances whose origin is inside a volume are not published. Volumes are in the local space
+	// of the instancer and are copied when set. These methods must be called from the main thread.
+
+	// Adds a volume, or replaces the one using the same key. Returns `ERR_INVALID_PARAMETER` without changing anything
+	// if the volume is null, invalid, or covers too many blocks.
+	Error set_exclusion_volume(const int64_t key, Ref<VoxelInstancerExclusionVolume> volume);
+	bool remove_exclusion_volume(const int64_t key);
+	void clear_exclusion_volumes();
+	int get_exclusion_volume_count() const;
+	// Increments every time the set of volumes changes
+	int64_t get_exclusion_revision() const;
+	// Number of blocks queued for refresh, plus blocks being generated again because of a change of volumes
+	int get_pending_exclusion_refresh_count() const;
+
+	void set_exclusion_refresh_blocks_per_frame(const int count);
+	int get_exclusion_refresh_blocks_per_frame() const;
+
+	Dictionary debug_get_exclusion_stats() const;
+	void debug_reset_exclusion_stats();
+	// Read-only. Returns world-space Transform3D of every instance of the layer whose origin is inside the area.
+	// Works with any renderer, including the dummy (headless) one. Main thread only.
+	Array query_instance_transforms(const int layer_id, const AABB area_world) const;
 
 	enum NodeConversionFlags {
 		NODE_CONVERSION_DUPLICATE_MESHES = 1 << 0,
@@ -179,6 +204,7 @@ private:
 
 	void process();
 	void process_task_results();
+	void process_exclusion_refresh();
 	void process_mesh_lods();
 	void process_collision_distances();
 	void process_fading();
@@ -221,6 +247,24 @@ private:
 	);
 
 	struct Block;
+
+	// Removes from `transforms` (relative to the block) those inside exclusion volumes. Must be used on every list of
+	// transforms before it is published.
+	void apply_exclusion_filter(
+			const uint16_t layer_id,
+			const Vector3i grid_position,
+			const unsigned int lod_index,
+			StdVector<Transform3f> &transforms
+	);
+	void enqueue_exclusion_refresh(
+			const InstancerExclusionVolume *old_volume,
+			const InstancerExclusionVolume *new_volume
+	);
+	void refilter_block(const unsigned int block_index);
+	// Returns false if the block can't be generated again, in which case it should be filtered instead
+	bool regenerate_block_async(const unsigned int block_index);
+	bool publish_block_transforms(const unsigned int block_index, Span<const Transform3f> transforms);
+	void update_exclusion_cell_size();
 
 	class IAreaOperation {
 	public:
@@ -393,6 +437,12 @@ private:
 		// generation completes, we can check if the block is still present.
 		// TODO Unused?
 		bool pending_instances = false;
+		// Identifies the latest request to produce instances for this block. Results of older requests are discarded.
+		uint32_t generation_request_id = 0;
+		// True while the result of the latest request has not been processed yet
+		bool awaiting_result = false;
+		// True when the latest request was triggered by a change of exclusion volumes
+		bool regenerate_in_flight = false;
 		// Used for distance-filtered colliders feature
 		bool distance_colliders_active = false;
 		// Position in mesh block coordinate system
@@ -478,6 +528,20 @@ private:
 	uint32_t _collision_distance_update_budget_microseconds = 500;
 
 	std::shared_ptr<InstancerTaskOutputQueue> _loading_results;
+
+	InstancerExclusionIndex _exclusion_index;
+	InstancerExclusionRefreshQueue _exclusion_refresh_queue;
+	uint32_t _next_request_id = 0;
+	int64_t _exclusion_revision = 0;
+	unsigned int _exclusion_refresh_blocks_per_frame = 16;
+
+	struct ExclusionStats {
+		uint64_t refiltered_blocks = 0;
+		uint64_t regenerated_blocks = 0;
+		uint64_t filtered_instances = 0;
+		uint64_t volume_tests = 0;
+	};
+	ExclusionStats _exclusion_stats;
 
 	struct FadingInBlock {
 		uint16_t layer_id = 0;
