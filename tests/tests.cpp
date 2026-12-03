@@ -66,6 +66,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_data_lod_cascade_chain_to_lod2);
 	VOXEL_TEST(test_voxel_data_lod_cascade_immediate_when_parent_loaded);
 	VOXEL_TEST(test_voxel_data_lod_cascade_drops_entry_when_source_unloaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_reset_clears);
 
 	VOXEL_TEST(test_wrap);
 	VOXEL_TEST(test_int32_to_string_base10);

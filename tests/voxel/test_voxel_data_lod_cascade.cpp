@@ -68,6 +68,7 @@ void test_voxel_data_lod_cascade_defers_until_parent_loaded() {
 	const Vector3i modified[] = { Vector3i() };
 	data.update_lods(Span<const Vector3i>(modified, 1), &updated);
 	ZN_TEST_ASSERT(!data.has_block(Vector3i(), 1));
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 1);
 
 	// Parent loads later. The deferred edit must reach its octant during the next update.
 	std::shared_ptr<VoxelBuffer> lod1_voxels = make_block_voxels(format, block_size, -1.f);
@@ -82,6 +83,25 @@ void test_voxel_data_lod_cascade_defers_until_parent_loaded() {
 	ZN_TEST_ASSERT(is_near(lod1_voxels->get_voxel_f(half_size, half_size, half_size, VoxelBuffer::CHANNEL_SDF), -1.f));
 	// The late-updated parent is reported so its meshes can be refreshed
 	ZN_TEST_ASSERT(contains_location(updated, Vector3i(), 1));
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 0);
+}
+
+// Requirements: fork test test_voxel_data_lod_cascade_reset_clears (NGP #1187 option a)
+void test_voxel_data_lod_cascade_reset_clears() {
+	const VoxelFormat format = make_sdf_format();
+	VoxelData data;
+	setup_streaming_data(data, format);
+	const unsigned int block_size = data.get_block_size();
+
+	std::shared_ptr<VoxelBuffer> lod0_voxels = make_block_voxels(format, block_size, 1.f);
+	insert_block(data, Vector3i(), lod0_voxels, 0);
+
+	const Vector3i modified[] = { Vector3i() };
+	data.update_lods(Span<const Vector3i>(modified, 1), nullptr);
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 1);
+
+	data.reset_maps();
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 0);
 }
 
 // Requirements: fork test test_voxel_data_lod_cascade_multiple_edits_collapse (NGP #1187 option a)
