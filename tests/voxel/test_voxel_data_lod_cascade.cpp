@@ -83,7 +83,8 @@ void test_voxel_data_lod_cascade_defers_until_parent_loaded() {
 	ZN_TEST_ASSERT(is_near(lod1_voxels->get_voxel_f(half_size, half_size, half_size, VoxelBuffer::CHANNEL_SDF), -1.f));
 	// The late-updated parent is reported so its meshes can be refreshed
 	ZN_TEST_ASSERT(contains_location(updated, Vector3i(), 1));
-	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 0);
+	// The LOD0 entry is resumed. The LOD1 block now waits for its own parent at LOD2, which is not loaded.
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 1);
 }
 
 // Requirements: fork test test_voxel_data_lod_cascade_reset_clears (NGP #1187 option a)
