@@ -103,6 +103,10 @@ void VoxelData::reset_maps_no_settings_lock() {
 		} else {
 			data_lod.map.clear();
 		}
+
+		// Deferred cascades refer to blocks that were just dropped
+		MutexLock dlock(data_lod.deferred_cascade_mutex);
+		data_lod.deferred_cascade_sources.clear();
 	}
 }
 
@@ -812,14 +816,26 @@ unsigned int VoxelData::get_block_count() const {
 	return sum;
 }
 
+unsigned int VoxelData::get_deferred_cascade_count() const {
+	unsigned int sum = 0;
+	const unsigned int lod_count = get_lod_count();
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		const Lod &lod = _lods[lod_index];
+		MutexLock dlock(lod.deferred_cascade_mutex);
+		sum += lod.deferred_cascade_sources.size();
+	}
+	return sum;
+}
+
 void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector<BlockLocation> *out_updated_blocks) {
 	ZN_DSTACK();
 	ZN_PROFILE_SCOPE();
 	// Propagates edits performed so far to other LODs.
-	// These LODs must be currently in memory, otherwise terrain data will miss it.
-	// This is currently ensured by the fact we load blocks in a "pyramidal" way,
-	// i.e there is no way for a block to be loaded if its parent LOD isn't loaded already.
-	// In the future we may implement storing of edits to be applied later if blocks can't be found.
+	// A block whose parent LOD+1 block is not loaded yet cannot be cascaded now. Its position is recorded in the
+	// deferred set of its LOD instead, and the cascade is resumed by a later call once the parent is loaded. Resumed
+	// parents are reported in `out_updated_blocks` like any other updated block, so their meshes can be refreshed.
+	// The deferred set is polled at the start of every call, so the order in which parents and children get loaded does
+	// not matter.
 
 	const unsigned int data_block_size = get_block_size();
 	const int data_block_size_po2 = get_block_size_po2();
@@ -837,6 +853,82 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 		// optimized as a memcpy/memmove. Needs to be checked, and if possible should write a test for it.
 		memcpy(dst_lod0.data(), modified_lod0_blocks.data(), dst_lod0.size() * sizeof(Vector3i));
 	}
+	// Resume cascades deferred by earlier calls whose parent block is loaded now. Sources unloaded in the meantime are
+	// dropped. Resumed sources are queued like edited blocks, so the loops below process them.
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		Lod &src_data_lod = _lods[lod_index];
+		static thread_local StdVector<Vector3i> tls_deferred;
+		static thread_local StdVector<Vector3i> tls_to_erase;
+		static thread_local StdVector<Vector3i> tls_to_resume;
+		tls_deferred.clear();
+		tls_to_erase.clear();
+		tls_to_resume.clear();
+
+		{
+			MutexLock dlock(src_data_lod.deferred_cascade_mutex);
+			if (src_data_lod.deferred_cascade_sources.empty()) {
+				continue;
+			}
+			tls_deferred.assign(src_data_lod.deferred_cascade_sources.begin(), src_data_lod.deferred_cascade_sources.end());
+		}
+
+		if (lod_index + 1 >= lod_count) {
+			// The last LOD has no parent, so it never defers anything
+			MutexLock dlock(src_data_lod.deferred_cascade_mutex);
+			src_data_lod.deferred_cascade_sources.clear();
+			continue;
+		}
+
+		Lod &parent_data_lod = _lods[lod_index + 1];
+
+		// Map locks are only held for lookups, never together with the deferred mutex
+		for (const Vector3i src_bpos : tls_deferred) {
+			bool src_loaded;
+			{
+				RWLockRead rlock(src_data_lod.map_lock);
+				src_loaded = src_data_lod.map.get_block(src_bpos) != nullptr;
+			}
+			if (!src_loaded) {
+				tls_to_erase.push_back(src_bpos);
+				continue;
+			}
+			bool parent_loaded;
+			{
+				RWLockRead rlock(parent_data_lod.map_lock);
+				parent_loaded = parent_data_lod.map.get_block(src_bpos >> 1) != nullptr;
+			}
+			if (parent_loaded) {
+				tls_to_resume.push_back(src_bpos);
+			}
+		}
+
+		{
+			MutexLock dlock(src_data_lod.deferred_cascade_mutex);
+			for (const Vector3i bpos : tls_to_erase) {
+				src_data_lod.deferred_cascade_sources.erase(bpos);
+			}
+			for (const Vector3i bpos : tls_to_resume) {
+				src_data_lod.deferred_cascade_sources.erase(bpos);
+			}
+		}
+
+		for (const Vector3i src_bpos : tls_to_resume) {
+			VoxelDataBlock *src_block;
+			{
+				RWLockRead rlock(src_data_lod.map_lock);
+				src_block = src_data_lod.map.get_block(src_bpos);
+			}
+			if (src_block == nullptr) {
+				continue;
+			}
+			// Same "already queued" marker as edits: a block already queued is not queued twice
+			if (!src_block->get_needs_lodding()) {
+				src_block->set_needs_lodding(true);
+				tls_blocks_to_process_per_lod[lod_index].push_back(src_bpos);
+			}
+		}
+	}
+
 	{
 		Lod &data_lod0 = _lods[0];
 		RWLockRead rlock(data_lod0.map_lock);
@@ -895,7 +987,10 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 				dst_block = dst_data_lod.map.get_block(dst_bpos);
 			}
 
-			ZN_ASSERT(src_block != nullptr);
+			if (src_block == nullptr) {
+				// The source was unloaded after being queued. Its deferred entry, if any, is dropped by the resume pass.
+				continue;
+			}
 			src_block->set_needs_lodding(false);
 
 			struct L {
@@ -955,11 +1050,17 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 					}
 
 				} else {
-					ZN_PRINT_ERROR(
-							format("Destination block {} not found when cascading edits on LOD {}",
-								   dst_bpos,
-								   static_cast<int>(dst_lod_index))
-					);
+					// The parent is not loaded yet: defer this cascade until it is, instead of dropping the edit
+					{
+						MutexLock dlock(src_data_lod.deferred_cascade_mutex);
+						src_data_lod.deferred_cascade_sources.insert(src_bpos);
+					}
+					ZN_PRINT_VERBOSE(format(
+							"Deferred cascade of block {} on LOD {}: parent block {} not loaded",
+							src_bpos,
+							static_cast<int>(src_lod_index),
+							dst_bpos
+					));
 					continue;
 				}
 			}

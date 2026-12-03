@@ -663,7 +663,7 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 
 	static thread_local StdVector<Vector3i> tls_modified_lod0_blocks;
 	static thread_local StdVector<Box3i> tls_modified_voxel_areas_lod0;
-	// static thread_local StdVector<VoxelData::BlockLocation> tls_updated_block_locations;
+	static thread_local StdVector<VoxelData::BlockLocation> tls_updated_block_locations;
 
 	tls_modified_lod0_blocks.clear();
 	tls_modified_voxel_areas_lod0.clear();
@@ -680,9 +680,10 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 		state.edit_notifications.edited_voxel_areas_lod0.clear();
 	}
 
-	// Update all data LODs
-	// tls_updated_block_locations.clear();
-	data.update_lods(to_span(tls_modified_lod0_blocks), nullptr);
+	// Update all data LODs. This also resumes cascades deferred by earlier calls, whose parents loaded since then; those
+	// parents are reported in `tls_updated_block_locations` so their meshes get refreshed below.
+	tls_updated_block_locations.clear();
+	data.update_lods(to_span(tls_modified_lod0_blocks), &tls_updated_block_locations);
 
 	// Update affected meshes.
 	// TODO Optimize: trigger mesh updates at LOD0 earlier? There is a bit of latency due to doing all the mipping work
@@ -717,20 +718,35 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 		}
 	}
 
-	// -- Old logic based solely on updated data blocks, however doesn't account for padding (would have to force-edit
-	// around to simulate that, which isn't great).
-	// Schedule mesh updates at every affected LOD
-	// for (const VoxelData::BlockLocation loc : tls_updated_block_locations) {
-	// 	const Vector3i mesh_block_pos = math::floordiv(loc.position, data_to_mesh_factor);
-	// 	VoxelLodTerrainUpdateData::Lod &dst_lod = state.lods[loc.lod_index];
-	//
-	// 	auto mesh_block_it = dst_lod.mesh_map_state.map.find(mesh_block_pos);
-	// 	if (mesh_block_it != dst_lod.mesh_map_state.map.end()) {
-	// 		// If a mesh block state exists here, it will need an update.
-	// 		// If there is none, it will probably get created later when we come closer to it
-	// 		schedule_mesh_update(mesh_block_it->second, mesh_block_pos, dst_lod.blocks_pending_update);
-	// 	}
-	// }
+	// Data blocks updated at LOD1 and above, which includes parents whose deferred cascade was resumed above. Their
+	// LOD0 extent is padded like edited areas, so neighbors sharing the border are also refreshed. Blocks at LOD0 are
+	// covered by the edited areas above.
+	for (const VoxelData::BlockLocation loc : tls_updated_block_locations) {
+		if (loc.lod_index == 0) {
+			continue;
+		}
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[loc.lod_index];
+		const int mesh_block_size_at_lod = mesh_block_size << loc.lod_index;
+		const Vector3i block_min_voxel = loc.position << (data.get_block_size_po2() + loc.lod_index);
+		const int block_size_voxels = static_cast<int>(data.get_block_size() << loc.lod_index);
+		const Box3i block_voxel_box(block_min_voxel, Vector3iUtil::create(block_size_voxels));
+
+		const Box3i padded_voxel_box = block_voxel_box.padded(1 << loc.lod_index);
+		const Box3i mesh_block_box = padded_voxel_box.downscaled(mesh_block_size_at_lod);
+
+		mesh_block_box.for_each_cell([&lod](Vector3i mesh_block_pos) {
+			auto mesh_block_it = lod.mesh_map_state.map.find(mesh_block_pos);
+			if (mesh_block_it != lod.mesh_map_state.map.end()) {
+				// Same policy as edited areas. Mesh blocks that do not exist yet get built from the data later.
+				schedule_mesh_update( //
+						mesh_block_it->second, //
+						mesh_block_pos, //
+						lod.mesh_blocks_pending_update, //
+						mesh_block_it->second.mesh_viewers.get() > 0 //
+				);
+			}
+		});
+	}
 }
 
 uint8_t VoxelLodTerrainUpdateTask::get_transition_mask(
