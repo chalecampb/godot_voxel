@@ -256,7 +256,8 @@ void test_voxel_data_lod_cascade_recascades_after_parent_unloaded() {
 	data.update_lods(Span<const Vector3i>(modified, 0), nullptr, &resumed);
 	ZN_TEST_ASSERT(is_near(lod1_voxels->get_voxel_f(0, 0, 0, VoxelBuffer::CHANNEL_SDF), 1.f));
 	ZN_TEST_ASSERT(contains_location(resumed, Vector3i(), 1));
-	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 0);
+	// The LOD1 block now waits for its own LOD2 parent, which is not loaded
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 1);
 
 	// Parent unloads again, then the source is edited: the cascade must defer again rather than write to nothing
 	data.unload_blocks(Box3i(Vector3i(), Vector3i(1, 1, 1)), 1, nullptr);
@@ -273,7 +274,8 @@ void test_voxel_data_lod_cascade_recascades_after_parent_unloaded() {
 	ZN_TEST_ASSERT(is_near(reloaded_lod1_voxels->get_voxel_f(0, 0, 0, VoxelBuffer::CHANNEL_SDF), 2.f));
 	ZN_TEST_ASSERT(is_near(reloaded_lod1_voxels->get_voxel_f(half_size, half_size, half_size, VoxelBuffer::CHANNEL_SDF), -1.f));
 	ZN_TEST_ASSERT(contains_location(resumed, Vector3i(), 1));
-	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 0);
+	// Only the LOD1 block's own step to the missing LOD2 parent remains deferred
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 1);
 }
 
 // Requirements: fork test test_voxel_data_lod_cascade_resumes_into_parent_without_voxels (NGP #1187 option a)
@@ -295,7 +297,8 @@ void test_voxel_data_lod_cascade_resumes_into_parent_without_voxels() {
 	StdVector<VoxelData::BlockLocation> resumed;
 	data.update_lods(Span<const Vector3i>(modified, 0), nullptr, &resumed);
 
-	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 0);
+	// The LOD1 block cascaded into its generated voxels, and still waits for the missing LOD2 parent
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 1);
 	ZN_TEST_ASSERT(contains_location(resumed, Vector3i(), 1));
 	bool has_voxels = false;
 	const float value = read_block_sdf(data, Vector3i(), 1, Vector3i(0, 0, 0), has_voxels);
