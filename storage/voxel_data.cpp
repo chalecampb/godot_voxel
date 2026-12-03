@@ -827,13 +827,18 @@ unsigned int VoxelData::get_deferred_cascade_count() const {
 	return sum;
 }
 
-void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector<BlockLocation> *out_updated_blocks) {
+void VoxelData::update_lods(
+		Span<const Vector3i> modified_lod0_blocks,
+		StdVector<BlockLocation> *out_updated_blocks,
+		StdVector<BlockLocation> *out_resumed_blocks
+) {
 	ZN_DSTACK();
 	ZN_PROFILE_SCOPE();
 	// Propagates edits performed so far to other LODs.
 	// A block whose parent LOD+1 block is not loaded yet cannot be cascaded now. Its position is recorded in the
-	// deferred set of its LOD instead, and the cascade is resumed by a later call once the parent is loaded. Resumed
-	// parents are reported in `out_updated_blocks` like any other updated block, so their meshes can be refreshed.
+	// deferred set of its LOD instead, and the cascade is resumed by a later call once the parent is loaded. Blocks
+	// cascaded by a resumed cascade (the resumed source's parents and their own parents, transitively) are reported in
+	// `out_resumed_blocks` only, so the caller can refresh their meshes without touching ordinary edit scheduling.
 	// The deferred set is polled at the start of every call, so the order in which parents and children get loaded does
 	// not matter.
 
@@ -844,6 +849,11 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 	Ref<VoxelGenerator> generator = get_generator();
 
 	static thread_local FixedArray<StdVector<Vector3i>, constants::MAX_LOD> tls_blocks_to_process_per_lod;
+	// Blocks of each LOD that belong to a resumed cascade during this call: resumed sources, and blocks cascaded from them
+	static thread_local FixedArray<StdVector<Vector3i>, constants::MAX_LOD> tls_resumed_per_lod;
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		tls_resumed_per_lod[lod_index].clear();
+	}
 
 	// Make sure LOD0 gets updates even if _lod_count is 1
 	{
@@ -913,12 +923,13 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 		}
 
 		for (const Vector3i src_bpos : tls_to_resume) {
-			VoxelDataBlock *src_block;
-			{
-				RWLockRead rlock(src_data_lod.map_lock);
-				src_block = src_data_lod.map.get_block(src_bpos);
-			}
-			if (src_block == nullptr) {
+			// Same lock order as the cascade loop: spatial lock first, then the map lock. Both are held until the block
+			// is queued, so it cannot be unloaded or replaced in between.
+			SpatialLock3D::Read srlock(src_data_lod.spatial_lock, BoxBounds3i::from_position(src_bpos));
+			RWLockRead rlock(src_data_lod.map_lock);
+			VoxelDataBlock *src_block = src_data_lod.map.get_block(src_bpos);
+			if (src_block == nullptr || !src_block->has_voxels()) {
+				// Unloaded, or reloaded without voxels: nothing to cascade. The entry was dropped above.
 				continue;
 			}
 			// Same "already queued" marker as edits: a block already queued is not queued twice
@@ -926,6 +937,7 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 				src_block->set_needs_lodding(true);
 				tls_blocks_to_process_per_lod[lod_index].push_back(src_bpos);
 			}
+			tls_resumed_per_lod[lod_index].push_back(src_bpos);
 		}
 	}
 
@@ -992,6 +1004,15 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 				continue;
 			}
 			src_block->set_needs_lodding(false);
+
+			// Whether this cascade step continues a resumed cascade, which is what makes its result a remesh target
+			bool from_resumed = false;
+			for (const Vector3i resumed_bpos : tls_resumed_per_lod[src_lod_index]) {
+				if (resumed_bpos == src_bpos) {
+					from_resumed = true;
+					break;
+				}
+			}
 
 			struct L {
 				static std::shared_ptr<VoxelBuffer> generate_voxels(
@@ -1074,6 +1095,13 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 
 			if (out_updated_blocks != nullptr) {
 				out_updated_blocks->push_back(BlockLocation{ dst_bpos, dst_lod_index });
+			}
+			if (from_resumed) {
+				// The next step of the resumed cascade continues from this parent
+				tls_resumed_per_lod[dst_lod_index].push_back(dst_bpos);
+				if (out_resumed_blocks != nullptr) {
+					out_resumed_blocks->push_back(BlockLocation{ dst_bpos, dst_lod_index });
+				}
 			}
 
 			if (!dst_block->has_voxels()) {

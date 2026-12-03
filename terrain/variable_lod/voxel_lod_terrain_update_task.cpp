@@ -630,7 +630,7 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 
 	static thread_local StdVector<Vector3i> tls_modified_lod0_blocks;
 	static thread_local StdVector<Box3i> tls_modified_voxel_areas_lod0;
-	static thread_local StdVector<VoxelData::BlockLocation> tls_updated_block_locations;
+	static thread_local StdVector<VoxelData::BlockLocation> tls_resumed_block_locations;
 
 	tls_modified_lod0_blocks.clear();
 	tls_modified_voxel_areas_lod0.clear();
@@ -647,10 +647,11 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 		state.edit_notifications.edited_voxel_areas_lod0.clear();
 	}
 
-	// Update all data LODs. This also resumes cascades deferred by earlier calls, whose parents loaded since then; those
-	// parents are reported in `tls_updated_block_locations` so their meshes get refreshed below.
-	tls_updated_block_locations.clear();
-	data.update_lods(to_span(tls_modified_lod0_blocks), &tls_updated_block_locations);
+	// Update all data LODs. This also resumes cascades deferred by earlier calls, whose parents loaded since then. Only
+	// the LOD1+ blocks of those resumed cascades are reported in `tls_resumed_block_locations`, so ordinary edits schedule
+	// exactly the meshes they did before.
+	tls_resumed_block_locations.clear();
+	data.update_lods(to_span(tls_modified_lod0_blocks), nullptr, &tls_resumed_block_locations);
 
 	// Update affected meshes.
 	// TODO Optimize: trigger mesh updates at LOD0 earlier? There is a bit of latency due to doing all the mipping work
@@ -682,10 +683,9 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 		}
 	}
 
-	// Data blocks updated at LOD1 and above, which includes parents whose deferred cascade was resumed above. Their
-	// LOD0 extent is padded like edited areas, so neighbors sharing the border are also refreshed. Blocks at LOD0 are
-	// covered by the edited areas above.
-	for (const VoxelData::BlockLocation loc : tls_updated_block_locations) {
+	// Blocks at LOD1 and above changed by a resumed deferred cascade. Their LOD0 extent is padded like edited areas, so
+	// neighbors sharing the border are also refreshed. Blocks at LOD0 are covered by the edited areas above.
+	for (const VoxelData::BlockLocation loc : tls_resumed_block_locations) {
 		if (loc.lod_index == 0) {
 			continue;
 		}
