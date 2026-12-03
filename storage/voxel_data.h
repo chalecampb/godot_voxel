@@ -261,8 +261,15 @@ public:
 	};
 
 	// Updates the LODs of all blocks at given positions, and resets their flags telling that they need LOD updates.
-	// Optionally, returns a list of affected block positions.
-	void update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector<BlockLocation> *out_updated_blocks);
+	// Optionally, returns a list of affected block positions (`out_updated_blocks`).
+	// Optionally, returns only the blocks at LOD1 and above that were cascaded because a deferred cascade resumed
+	// (`out_resumed_blocks`). Ordinary edits, including those cascading into already loaded parents, are not reported
+	// there.
+	void update_lods(
+			Span<const Vector3i> modified_lod0_blocks,
+			StdVector<BlockLocation> *out_updated_blocks,
+			StdVector<BlockLocation> *out_resumed_blocks = nullptr
+	);
 
 	struct BlockToSave {
 		std::shared_ptr<VoxelBuffer> voxels;
