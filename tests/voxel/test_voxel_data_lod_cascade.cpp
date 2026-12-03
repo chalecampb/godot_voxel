@@ -206,7 +206,8 @@ void test_voxel_data_lod_cascade_immediate_when_parent_loaded() {
 	ZN_TEST_ASSERT(contains_location(updated, Vector3i(), 1));
 	// An ordinary edit is not a resumed cascade: nothing is reported for remeshing beyond the normal updated list
 	ZN_TEST_ASSERT(resumed.size() == 0);
-	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 0);
+	// The LOD1 block cascaded into its loaded parent, but its own LOD2 parent is missing, so only that step is deferred
+	ZN_TEST_ASSERT(data.get_deferred_cascade_count() == 1);
 }
 
 // Requirements: fork test test_voxel_data_lod_cascade_drops_entry_when_source_unloaded (NGP #1187 option a)
