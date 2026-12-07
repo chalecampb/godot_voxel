@@ -347,7 +347,26 @@ void VoxelInstancer::process_task_results() {
 		const Transform3D block_local_transform = Transform3D(Basis(), output.render_block_position * mesh_block_size);
 		const Transform3D block_global_transform = parent_transform * block_local_transform;
 
-		apply_exclusion_filter(output.layer_id, output.render_block_position, layer.lod_index, output.transforms);
+		{
+			Block &result_block = *_blocks[block_it->second];
+			result_block.drop_unfiltered_transforms();
+
+			const bool can_keep = _exclusion_index.get_volume_count() > 0 &&
+					Object::cast_to<const VoxelInstanceLibraryMultiMeshItem>(item) != nullptr;
+			StdVector<Transform3f> unfiltered;
+			if (can_keep) {
+				unfiltered = output.transforms;
+			}
+
+			result_block.lacks_excluded_instances = apply_exclusion_filter(
+					output.layer_id, output.render_block_position, layer.lod_index, output.transforms
+			);
+
+			if (can_keep && result_block.lacks_excluded_instances) {
+				result_block.unfiltered_transforms = std::move(unfiltered);
+				result_block.has_unfiltered = true;
+			}
+		}
 
 		update_block_from_transforms(
 				block_it->second,
@@ -1103,7 +1122,9 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 			block.regenerate_in_flight = false;
 		}
 
-		apply_exclusion_filter(layer_id, block.grid_position, block.lod_index, transform_cache);
+		block.drop_unfiltered_transforms();
+		block.lacks_excluded_instances =
+				apply_exclusion_filter(layer_id, block.grid_position, block.lod_index, transform_cache);
 
 		const Transform3D block_local_transform(Basis(), Vector3(block.grid_position * lod_block_size));
 		const Transform3D block_transform = parent_transform * block_local_transform;
@@ -1484,6 +1505,8 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 
 		Result execute(Block &block) override {
 			ZN_PROFILE_SCOPE();
+
+			block.drop_unfiltered_transforms();
 
 			const unsigned int base_block_size = 1 << _instancer._parent_mesh_block_size_po2;
 			const Vector3 block_origin = Vector3i(block.grid_position * (base_block_size << block.lod_index));
@@ -2493,7 +2516,23 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 }
 
 void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
+	drop_unfiltered_transforms_in_area(p_voxel_box);
 	remove_floating_instances(p_voxel_box);
+}
+
+void VoxelInstancer::drop_unfiltered_transforms_in_area(const Box3i p_voxel_box) {
+	ZN_PROFILE_SCOPE();
+	const int base_block_size = 1 << _parent_mesh_block_size_po2;
+	for (UniquePtr<Block> &block : _blocks) {
+		if (!block->has_unfiltered) {
+			continue;
+		}
+		const int block_size = base_block_size << block->lod_index;
+		const Box3i block_box(block->grid_position * block_size, Vector3iUtil::create(block_size));
+		if (block_box.intersects(p_voxel_box)) {
+			block->drop_unfiltered_transforms();
+		}
+	}
 }
 
 #ifdef VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
@@ -2948,6 +2987,8 @@ void VoxelInstancer::on_body_removed(
 		);
 		return;
 	}
+
+	block.drop_unfiltered_transforms();
 
 	if (block.multimesh_instance.is_valid()) {
 		// Remove the multimesh instance
@@ -3557,19 +3598,20 @@ void VoxelInstancer::debug_reset_exclusion_stats() {
 	_exclusion_stats = ExclusionStats();
 }
 
-void VoxelInstancer::apply_exclusion_filter(
+bool VoxelInstancer::apply_exclusion_filter(
 		const uint16_t layer_id,
 		const Vector3i grid_position,
 		const unsigned int lod_index,
 		StdVector<Transform3f> &transforms
 ) {
 	if (_exclusion_index.get_volume_count() == 0) {
-		return;
+		return false;
 	}
 	const InstancerExclusionIndex::FilterStats stats =
 			_exclusion_index.filter_transforms(layer_id, grid_position, lod_index, transforms);
 	_exclusion_stats.filtered_instances += stats.removed;
 	_exclusion_stats.volume_tests += stats.tests;
+	return stats.removed > 0;
 }
 
 void VoxelInstancer::enqueue_exclusion_refresh(
@@ -3698,8 +3740,16 @@ void VoxelInstancer::process_exclusion_refresh() {
 		}
 
 		if (entry.action == EXCLUSION_REFRESH_REGENERATE) {
-			if (regenerate_block_async(block_index)) {
-				continue;
+			const Block &block = *_blocks[block_index];
+			const bool is_multimesh = Object::cast_to<const VoxelInstanceLibraryMultiMeshItem>(
+											  _library->get_item(block.layer_id)
+									  ) != nullptr;
+			// MultiMesh blocks are only generated again when instances are missing and were not kept. Generating reads
+			// the mesh back, which does not exactly reproduce the original scatter.
+			if (!is_multimesh || (block.lacks_excluded_instances && !block.has_unfiltered)) {
+				if (regenerate_block_async(block_index)) {
+					continue;
+				}
 			}
 		}
 		refilter_block(block_index);
@@ -3748,26 +3798,52 @@ void VoxelInstancer::refilter_block(const unsigned int block_index) {
 	}
 
 	if (Object::cast_to<const VoxelInstanceLibraryMultiMeshItem>(item) != nullptr) {
-		if (!block.multimesh_instance.is_valid()) {
-			// No instance in this block
-			return;
-		}
-		Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
-		ERR_FAIL_COND(multimesh.is_null());
+		const bool had_unfiltered = block.has_unfiltered;
+		// What is shown can only be kept as the unfiltered set if no volume removed anything from it before
+		const bool can_keep = !had_unfiltered && !block.lacks_excluded_instances;
 
 		StdVector<Transform3f> transforms;
-		ERR_FAIL_COND(!decode_multimesh_transforms(**multimesh, transforms));
+		if (had_unfiltered) {
+			transforms = block.unfiltered_transforms;
+		} else {
+			if (!block.multimesh_instance.is_valid()) {
+				// No instance in this block
+				return;
+			}
+			Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
+			ERR_FAIL_COND(multimesh.is_null());
+			ERR_FAIL_COND(!decode_multimesh_transforms(**multimesh, transforms));
+		}
+
+		StdVector<Transform3f> unfiltered;
+		if (can_keep) {
+			unfiltered = transforms;
+		}
 
 		const InstancerExclusionIndex::FilterStats stats =
 				_exclusion_index.filter_transforms(block.layer_id, block.grid_position, block.lod_index, transforms);
 		_exclusion_stats.volume_tests += stats.tests;
-		if (stats.removed == 0) {
+		if (stats.removed == 0 && !had_unfiltered) {
 			return;
 		}
 		_exclusion_stats.filtered_instances += stats.removed;
 		++_exclusion_stats.refiltered_blocks;
 
-		publish_block_transforms(block_index, to_span_const(transforms));
+		// With a kept set, the result can have more instances than what is shown
+		if (!publish_block_transforms(block_index, to_span_const(transforms))) {
+			return;
+		}
+
+		if (stats.removed == 0) {
+			block.drop_unfiltered_transforms();
+			block.lacks_excluded_instances = false;
+		} else {
+			block.lacks_excluded_instances = true;
+			if (can_keep) {
+				block.unfiltered_transforms = std::move(unfiltered);
+				block.has_unfiltered = true;
+			}
+		}
 
 	} else if (Object::cast_to<const VoxelInstanceLibrarySceneItem>(item) != nullptr) {
 		if (block.scene_instances.size() == 0) {
@@ -3796,6 +3872,7 @@ void VoxelInstancer::refilter_block(const unsigned int block_index) {
 
 		// Instances are not edited by this, the caller will not mark them as modified
 		remove_scene_instances_by_index(block, to_span_const(removed_indices));
+		block.lacks_excluded_instances = true;
 	}
 }
 
@@ -3853,6 +3930,8 @@ bool VoxelInstancer::regenerate_block_async(const unsigned int block_index) {
 		StdVector<Transform3f> empty;
 		if (publish_block_transforms(block_index, to_span_const(empty))) {
 			++_exclusion_stats.regenerated_blocks;
+			block.drop_unfiltered_transforms();
+			block.lacks_excluded_instances = false;
 		}
 		return true;
 	}

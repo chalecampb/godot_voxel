@@ -2882,6 +2882,9 @@ Array VoxelLodTerrain::get_mesh_block_surface(
 		const VoxelMeshBlockVLT *block = mesh_map.get_block(block_pos);
 		if (block != nullptr) {
 			mesh = block->get_mesh();
+			// Geometry after these ends (transition meshes) is not part of the surface instances are placed on
+			col_vertex_max = block->col_vertex_end;
+			col_index_max = block->col_index_end;
 		}
 	}
 

@@ -249,8 +249,8 @@ private:
 	struct Block;
 
 	// Removes from `transforms` (relative to the block) those inside exclusion volumes. Must be used on every list of
-	// transforms before it is published.
-	void apply_exclusion_filter(
+	// transforms before it is published. Returns true if any were removed.
+	bool apply_exclusion_filter(
 			const uint16_t layer_id,
 			const Vector3i grid_position,
 			const unsigned int lod_index,
@@ -265,6 +265,8 @@ private:
 	bool regenerate_block_async(const unsigned int block_index);
 	bool publish_block_transforms(const unsigned int block_index, Span<const Transform3f> transforms);
 	void update_exclusion_cell_size();
+	// Forgets the pre-filter transforms of blocks touched by a terrain edit
+	void drop_unfiltered_transforms_in_area(const Box3i p_voxel_box);
 
 	class IAreaOperation {
 	public:
@@ -454,6 +456,19 @@ private:
 		// Indices in the vector correspond to index of the instance in multimesh.
 		StdVector<VoxelInstancerRigidBody *> bodies;
 		StdVector<SceneInstance> scene_instances;
+		// MultiMesh items only: the transforms as they were before exclusion volumes removed some of them, so removing a
+		// volume restores them exactly. Only valid when `has_unfiltered` is true.
+		StdVector<Transform3f> unfiltered_transforms;
+		bool has_unfiltered = false;
+		// True when exclusion volumes removed instances from what the block shows. If they were not kept, bringing them
+		// back requires generating the block again.
+		bool lacks_excluded_instances = false;
+
+		// Must be used when the terrain or the instances change for a reason other than exclusion volumes
+		inline void drop_unfiltered_transforms() {
+			unfiltered_transforms = StdVector<Transform3f>();
+			has_unfiltered = false;
+		}
 	};
 
 	struct Layer {
