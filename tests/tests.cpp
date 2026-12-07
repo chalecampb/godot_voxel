@@ -22,6 +22,7 @@
 #include "voxel/test_instancer_exclusion.h"
 #include "voxel/test_instancer_query_transforms.h"
 #include "voxel/test_multimesh_instance_decode.h"
+#include "voxel/test_first_load_requeue.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
@@ -159,6 +160,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_collision_request_ticket_sequence_survives_publication_clear);
 	VOXEL_TEST(test_collision_request_ticket_defaults_on_task_and_output);
 VOXEL_TEST(test_collision_block_result_selection_preserves_current_over_stale_arrival);
+	VOXEL_TEST(test_edited_block_awaiting_first_load_is_requeued);
+	VOXEL_TEST(test_unloaded_or_inactive_block_is_not_requeued_by_first_load_rule);
 VOXEL_TEST(test_collision_segment_coverage_closed_intersections);
 VOXEL_TEST(test_collision_segment_coverage_rejects_invalid_and_over_budget_inputs);
 VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
