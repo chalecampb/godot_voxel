@@ -12,7 +12,7 @@
 		<method name="clear_exclusion_volumes">
 			<return type="void" />
 			<description>
-				Removes all exclusion volumes. Blocks that were affected by them generate their instances again.
+				Removes all exclusion volumes. Blocks that were affected by them get back the instances they were hiding (see [method remove_exclusion_volume]).
 				Must be called from the main thread.
 			</description>
 		</method>
@@ -101,7 +101,7 @@
 			<return type="bool" />
 			<param index="0" name="key" type="int" />
 			<description>
-				Removes the exclusion volume using the given key. Returns [code]true[/code] if there was one. Blocks that it affected generate their instances again, which brings back the instances it was hiding.
+				Removes the exclusion volume using the given key. Returns [code]true[/code] if there was one. This brings back the instances it was hiding. For multimesh items, the transforms from before filtering are kept, so they are restored exactly. Blocks that were edited since (terrain or instances), and blocks of scene items, generate their instances again instead.
 				Must be called from the main thread.
 			</description>
 		</method>
