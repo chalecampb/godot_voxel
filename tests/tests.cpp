@@ -18,7 +18,7 @@
 #include "voxel/test_collision_block_publication.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
-#include "voxel/test_lod_mesh_update_scheduling.h"
+#include "voxel/test_first_load_requeue.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"

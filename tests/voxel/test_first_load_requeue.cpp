@@ -1,4 +1,4 @@
-#include "test_lod_mesh_update_scheduling.h"
+#include "test_first_load_requeue.h"
 #include "../../terrain/variable_lod/voxel_lod_terrain_update_task.h"
 #include "../../util/testing/test_macros.h"
 
