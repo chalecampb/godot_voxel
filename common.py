@@ -235,6 +235,9 @@ def get_sources(env, is_editor_build):
             "modifiers/*.cpp",
             "modifiers/godot/*.cpp",
         ]
+
+        if tests_enabled:
+            sources += ["tests/voxel/test_modifier_uniform_block.cpp"]
     
     if sqlite_enabled:
         env.Append(CPPDEFINES={"VOXEL_ENABLE_SQLITE": 1})
