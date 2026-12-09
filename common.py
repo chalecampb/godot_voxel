@@ -72,6 +72,7 @@ def get_sources(env, is_editor_build):
         "storage/metadata/*.cpp",
 
         "generators/generate_block_task.cpp",
+        "generators/gpu_edit_block_generation.cpp",
         "generators/generate_broad_block.cpp",
         "generators/voxel_generator_script.cpp",
         "generators/voxel_generator.cpp",
@@ -193,6 +194,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_collision_block_publication.cpp",
             "tests/voxel/test_curve_range.cpp",
             "tests/voxel/test_edition_funcs.cpp",
+"tests/voxel/test_gpu_edit_generation.cpp",
             "tests/voxel/test_lod_mesh_update_scheduling.cpp",
             "tests/voxel/test_instancer_exclusion.cpp",
             "tests/voxel/test_instancer_query_transforms.cpp",

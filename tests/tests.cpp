@@ -23,6 +23,7 @@
 #include "voxel/test_instancer_query_transforms.h"
 #include "voxel/test_multimesh_instance_decode.h"
 #include "voxel/test_first_load_requeue.h"
+#include "voxel/test_gpu_edit_generation.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
@@ -79,6 +80,13 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_data_lod_cascade_immediate_when_parent_loaded);
 	VOXEL_TEST(test_voxel_data_lod_cascade_drops_entry_when_source_unloaded);
 	VOXEL_TEST(test_voxel_data_lod_cascade_reset_clears);
+	VOXEL_TEST(test_gpu_edit_generation_falls_back_to_cpu_without_gpu_path);
+	VOXEL_TEST(test_gpu_edit_wait_registry_cancel_wakes_and_flags);
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_gpu_edit_generation_matches_cpu_at_lod_0_1_2);
+	VOXEL_TEST(test_gpu_runner_drops_cancelled_tasks);
+	VOXEL_TEST(test_gpu_edit_generation_cancel_does_not_wait_for_queue);
+#endif
 	VOXEL_TEST(test_voxel_data_lod_cascade_recascades_after_parent_unloaded);
 	VOXEL_TEST(test_voxel_data_lod_cascade_resumes_into_parent_without_voxels);
 	VOXEL_TEST(test_voxel_data_lod_cascade_drops_entry_when_source_reloaded_without_voxels);

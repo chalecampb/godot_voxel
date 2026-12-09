@@ -1180,6 +1180,8 @@ void VoxelLodTerrain::_notification(int p_what) {
 #endif
 
 		case NOTIFICATION_EXIT_TREE:
+			// An edit waiting for the GPU must not hold up whoever is waiting for it while this terrain leaves.
+			_data->cancel_gpu_edit_generation();
 			break;
 
 		case NOTIFICATION_ENTER_WORLD: {
@@ -3459,6 +3461,22 @@ bool VoxelLodTerrain::get_generator_use_gpu() const {
 
 #endif
 
+void VoxelLodTerrain::set_gpu_edit_generation(bool enabled) {
+	_data->set_gpu_edit_generation(enabled);
+}
+
+bool VoxelLodTerrain::get_gpu_edit_generation() const {
+	return _data->is_gpu_edit_generation_enabled();
+}
+
+int VoxelLodTerrain::get_gpu_generated_edit_block_count() const {
+	return int(_data->get_gpu_generated_edit_block_count());
+}
+
+int VoxelLodTerrain::get_cpu_generated_edit_block_count() const {
+	return int(_data->get_cpu_generated_edit_block_count());
+}
+
 void VoxelLodTerrain::set_cache_generated_blocks(const bool enabled) {
 	if (enabled == _update_data->settings.cache_generated_blocks) {
 		return;
@@ -4531,6 +4549,15 @@ void VoxelLodTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_generator_use_gpu"), &Self::get_generator_use_gpu);
 #endif
 
+	ClassDB::bind_method(D_METHOD("set_gpu_edit_generation", "enabled"), &Self::set_gpu_edit_generation);
+	ClassDB::bind_method(D_METHOD("get_gpu_edit_generation"), &Self::get_gpu_edit_generation);
+	ClassDB::bind_method(
+			D_METHOD("get_gpu_generated_edit_block_count"), &Self::get_gpu_generated_edit_block_count
+	);
+	ClassDB::bind_method(
+			D_METHOD("get_cpu_generated_edit_block_count"), &Self::get_cpu_generated_edit_block_count
+	);
+
 	ClassDB::bind_method(D_METHOD("set_streaming_system", "system"), &Self::set_streaming_system);
 	ClassDB::bind_method(D_METHOD("get_streaming_system"), &Self::get_streaming_system);
 
@@ -4689,6 +4716,7 @@ void VoxelLodTerrain::_bind_methods() {
 #ifdef VOXEL_ENABLE_GPU
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_gpu_generation"), "set_generator_use_gpu", "get_generator_use_gpu");
 #endif
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "gpu_edit_generation"), "set_gpu_edit_generation", "get_gpu_edit_generation");
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "streaming_system", PROPERTY_HINT_ENUM, "Octree (legacy),Clipbox"),
 			"set_streaming_system",

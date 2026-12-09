@@ -1,6 +1,7 @@
 #ifndef VOXEL_DATA_H
 #define VOXEL_DATA_H
 
+#include "../generators/gpu_edit_block_generation.h"
 #include "../generators/voxel_generator.h"
 #include "../streams/voxel_stream.h"
 #include "../util/containers/std_unordered_set.h"
@@ -8,6 +9,8 @@
 #include "../util/thread/spatial_lock_3d.h"
 #include "voxel_data_map.h"
 #include "voxel_format.h"
+
+#include <atomic>
 
 #ifdef VOXEL_ENABLE_MODIFIERS
 #include "../modifiers/voxel_modifier_stack.h"
@@ -90,6 +93,30 @@ public:
 		return _modifiers;
 	}
 #endif
+
+	// Opt-in. When enabled, `pre_generate_box` (the base blocks an edit needs) is generated on the generator's GPU
+	// path whenever that is usable, and on the CPU otherwise. The calling thread blocks while it waits, so it must
+	// not be a thread that must stay responsive (edits normally run on a worker). Disabled by default.
+	void set_gpu_edit_generation(bool enabled) {
+		_gpu_edit_generation = enabled;
+	}
+
+	bool is_gpu_edit_generation_enabled() const {
+		return _gpu_edit_generation;
+	}
+
+	// Number of blocks `pre_generate_box` generated on the GPU or on the CPU (`generate_block`) since creation.
+	uint64_t get_gpu_generated_edit_block_count() const {
+		return _gpu_generated_edit_blocks;
+	}
+
+	uint64_t get_cpu_generated_edit_block_count() const {
+		return _cpu_generated_edit_blocks;
+	}
+
+	// Wakes the calls of `pre_generate_box` that wait for GPU blocks and drops their queued GPU work. They finish the
+	// blocks that did not arrive on the CPU. Call it when the owner is going away (it must not wait for the GPU queue).
+	void cancel_gpu_edit_generation();
 
 	void set_streaming_enabled(bool enabled);
 
@@ -415,7 +442,11 @@ private:
 #ifdef VOXEL_ENABLE_MODIFIERS
 			VoxelModifierStack &modifiers,
 #endif
-			const VoxelFormat format
+			const VoxelFormat format,
+			bool gpu_edit_generation,
+			GPUEditWaitRegistry &gpu_edit_waits,
+			std::atomic<uint64_t> &gpu_generated_blocks,
+			std::atomic<uint64_t> &cpu_generated_blocks
 	);
 
 	static inline std::shared_ptr<VoxelBuffer> try_get_voxel_buffer_with_lock(
@@ -479,6 +510,11 @@ private:
 	VoxelModifierStack _modifiers;
 #endif
 	Ref<VoxelGenerator> _generator;
+
+	std::atomic<bool> _gpu_edit_generation{ false };
+	std::atomic<uint64_t> _gpu_generated_edit_blocks{ 0 };
+	std::atomic<uint64_t> _cpu_generated_edit_blocks{ 0 };
+	GPUEditWaitRegistry _gpu_edit_waits;
 
 	// Persistent storage (file(s)).
 	Ref<VoxelStream> _stream;
