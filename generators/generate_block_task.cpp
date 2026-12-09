@@ -99,7 +99,7 @@ void GenerateBlockTask::run_gpu_task(zylann::ThreadedTaskContext &ctx) {
 #else
 	const VoxelModifierStack *modifiers_ptr = nullptr;
 #endif
-	if (generate_broad_block_if_unmodified(*generator, generator_query, modifiers_ptr, aabb_voxels)) {
+	if (generate_broad_block_if_unmodified(*generator.ptr(), generator_query, modifiers_ptr, aabb_voxels)) {
 		_stage = 2;
 		return;
 	}

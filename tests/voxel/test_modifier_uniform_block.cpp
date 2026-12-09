@@ -62,7 +62,7 @@ void test_modifier_applies_over_uniform_block() {
 	VoxelGenerator::VoxelQueryData query{ voxels, Vector3i(), 0 };
 
 	// A modifier intersects the block, so the uniform shortcut must not be taken
-	const bool shortcut = generate_broad_block_if_unmodified(*generator, query, &stack, aabb);
+	const bool shortcut = generate_broad_block_if_unmodified(*generator.ptr(), query, &stack, aabb);
 	ZN_TEST_ASSERT(shortcut == false);
 
 	// The normal generation path (CPU reference) then produces solid voxels with the carve applied
@@ -86,7 +86,7 @@ void test_modifier_uniform_block_shortcut_kept_without_modifier() {
 		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
 		voxels.create(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
 		VoxelGenerator::VoxelQueryData query{ voxels, Vector3i(), 0 };
-		ZN_TEST_ASSERT(generate_broad_block_if_unmodified(*generator, query, nullptr, aabb) == true);
+		ZN_TEST_ASSERT(generate_broad_block_if_unmodified(*generator.ptr(), query, nullptr, aabb) == true);
 		ZN_TEST_ASSERT(voxels.get_voxel_f(8, 8, 8, VoxelBuffer::CHANNEL_SDF) < 0.f);
 	}
 	{
@@ -95,11 +95,11 @@ void test_modifier_uniform_block_shortcut_kept_without_modifier() {
 		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
 		voxels.create(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
 		VoxelGenerator::VoxelQueryData query{ voxels, Vector3i(), 0 };
-		ZN_TEST_ASSERT(generate_broad_block_if_unmodified(*generator, query, &stack, aabb) == true);
+		ZN_TEST_ASSERT(generate_broad_block_if_unmodified(*generator.ptr(), query, &stack, aabb) == true);
 
 		add_sphere(stack, Vector3(200, 200, 200), 4.f);
 		ZN_TEST_ASSERT(stack.has_modifier_in_area(aabb) == false);
-		ZN_TEST_ASSERT(generate_broad_block_if_unmodified(*generator, query, &stack, aabb) == true);
+		ZN_TEST_ASSERT(generate_broad_block_if_unmodified(*generator.ptr(), query, &stack, aabb) == true);
 		ZN_TEST_ASSERT(generator->broad_calls == 3);
 		ZN_TEST_ASSERT(generator->full_calls == 0);
 	}
