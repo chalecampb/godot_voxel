@@ -24,8 +24,13 @@ zylann::voxel::VoxelModifierSdf::Operation to_op(VoxelModifier::Operation op) {
 	return zylann::voxel::VoxelModifierSdf::Operation(op);
 }
 
+Box3i get_modifier_invalidation_box(const AABB &aabb) {
+	// Floor the minimum corner and ceil the maximum corner, so the box always contains the whole shape.
+	return Box3i::from_min_max(math::floor_to_int(aabb.position), math::ceil_to_int(aabb.position + aabb.size));
+}
+
 void post_edit_modifier(VoxelLodTerrain &volume, AABB aabb) {
-	volume.post_edit_modifiers(Box3i(math::floor_to_int(aabb.position), math::floor_to_int(aabb.size)));
+	volume.post_edit_modifiers(get_modifier_invalidation_box(aabb));
 }
 
 void VoxelModifier::set_operation(Operation op) {
@@ -114,8 +119,11 @@ void VoxelModifier::_notification(int p_what) {
 				VoxelModifierStack &modifiers = voxel_data.get_modifiers();
 				zylann::voxel::VoxelModifier *modifier = modifiers.get_modifier(_modifier_id);
 				ZN_ASSERT_RETURN_MSG(modifier != nullptr, "The modifier node wasn't linked properly");
-				post_edit_modifier(*_volume, modifier->get_aabb());
+				// Capture the bounds, remove the modifier, and only then invalidate: a rebuild started by the
+				// invalidation must not still see the removed shape.
+				const AABB removed_aabb = modifier->get_aabb();
 				modifiers.remove_modifier(_modifier_id);
+				post_edit_modifier(*_volume, removed_aabb);
 				_volume = nullptr;
 				_modifier_id = 0;
 			}
