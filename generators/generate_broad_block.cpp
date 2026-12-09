@@ -11,6 +11,12 @@ bool generate_broad_block_if_unmodified(
 		const VoxelModifierStack *modifiers,
 		const AABB aabb_voxels
 ) {
+#ifdef VOXEL_ENABLE_MODIFIERS
+	// Modifiers are applied by full generation only. A modifier touching this block can change a uniform result.
+	if (modifiers != nullptr && modifiers->has_modifier_in_area(aabb_voxels)) {
+		return false;
+	}
+#endif
 	return generator.generate_broad_block(query);
 }
 
