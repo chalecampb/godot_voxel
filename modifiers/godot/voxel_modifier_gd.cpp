@@ -24,8 +24,12 @@ zylann::voxel::VoxelModifierSdf::Operation to_op(VoxelModifier::Operation op) {
 	return zylann::voxel::VoxelModifierSdf::Operation(op);
 }
 
+Box3i get_modifier_invalidation_box(const AABB &aabb) {
+	return Box3i(math::floor_to_int(aabb.position), math::floor_to_int(aabb.size));
+}
+
 void post_edit_modifier(VoxelLodTerrain &volume, AABB aabb) {
-	volume.post_edit_modifiers(Box3i(math::floor_to_int(aabb.position), math::floor_to_int(aabb.size)));
+	volume.post_edit_modifiers(get_modifier_invalidation_box(aabb));
 }
 
 void VoxelModifier::set_operation(Operation op) {

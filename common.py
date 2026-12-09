@@ -72,6 +72,7 @@ def get_sources(env, is_editor_build):
         "storage/metadata/*.cpp",
 
         "generators/generate_block_task.cpp",
+        "generators/generate_broad_block.cpp",
         "generators/voxel_generator_script.cpp",
         "generators/voxel_generator.cpp",
 

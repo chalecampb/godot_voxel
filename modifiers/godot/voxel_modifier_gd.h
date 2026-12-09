@@ -12,6 +12,9 @@
 
 namespace zylann::voxel::godot {
 
+// Voxel box that must be invalidated when a modifier covering `aabb` (in voxel units) is added, moved or removed.
+Box3i get_modifier_invalidation_box(const AABB &aabb);
+
 class VoxelModifier : public Node3D {
 	GDCLASS(VoxelModifier, Node3D)
 public:
