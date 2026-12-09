@@ -37,6 +37,10 @@ public:
 	void apply(VoxelBuffer &voxels, AABB aabb) const;
 	void apply(float &sdf, Vector3f position) const;
 
+	// Returns true if any modifier's bounds intersect the area. Uses the same intersection rule as
+	// `apply_for_gpu_rendering` and `apply`.
+	bool has_modifier_in_area(const AABB aabb_voxels) const;
+
 	void apply(
 			Span<const float> x_buffer,
 			Span<const float> y_buffer,
