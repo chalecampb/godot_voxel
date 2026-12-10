@@ -44,6 +44,7 @@
 
 #ifdef VOXEL_ENABLE_MESH_SDF
 #include "voxel/test_mesh_sdf.h"
+#include "voxel/test_task_priority_lod.h"
 #endif
 
 namespace zylann::voxel::tests {
@@ -137,6 +138,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_threaded_task_runner_misc);
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
 	VOXEL_TEST(test_task_priority_values);
+	VOXEL_TEST(test_task_priority_lod_distance_beyond_former_clamp);
+	VOXEL_TEST(test_task_priority_lod_critical_parent_box);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_voxel_mesh_sdf_issue463);
 #endif
