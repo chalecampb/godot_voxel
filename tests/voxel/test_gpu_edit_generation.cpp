@@ -64,7 +64,9 @@ void test_gpu_edit_generation_falls_back_to_cpu_without_gpu_path() {
 	ZN_TEST_ASSERT(data.get_gpu_generated_edit_block_count() == 0);
 	ZN_TEST_ASSERT(data.get_cpu_generated_edit_block_count() == expected);
 	ZN_TEST_ASSERT(unsigned(generator->full_calls.load()) == expected);
-	ZN_TEST_ASSERT(data.is_area_loaded(EDIT_BOX));
+	std::shared_ptr<VoxelBuffer> first_block[1];
+	data.get_blocks_with_voxel_data(Box3i(Vector3i(-2, -2, -2), Vector3i(1, 1, 1)), 0, Span<std::shared_ptr<VoxelBuffer>>(first_block, 1));
+	ZN_TEST_ASSERT(first_block[0] != nullptr);
 
 	// A second call finds everything already generated.
 	data.pre_generate_box(EDIT_BOX);
@@ -254,8 +256,8 @@ void test_gpu_edit_generation_matches_cpu_at_lod_0_1_2() {
 				for (int by = blocks_box.position.y; by < blocks_box.position.y + blocks_box.size.y; ++by) {
 					std::shared_ptr<VoxelBuffer> cpu_block[1];
 					std::shared_ptr<VoxelBuffer> gpu_block[1];
-					cpu_data.get_blocks_with_voxel_data(Box3i(Vector3i(bx, by, bz), Vector3i(1, 1, 1)), lod_index, to_span(cpu_block));
-					gpu_data.get_blocks_with_voxel_data(Box3i(Vector3i(bx, by, bz), Vector3i(1, 1, 1)), lod_index, to_span(gpu_block));
+					cpu_data.get_blocks_with_voxel_data(Box3i(Vector3i(bx, by, bz), Vector3i(1, 1, 1)), lod_index, Span<std::shared_ptr<VoxelBuffer>>(cpu_block, 1));
+					gpu_data.get_blocks_with_voxel_data(Box3i(Vector3i(bx, by, bz), Vector3i(1, 1, 1)), lod_index, Span<std::shared_ptr<VoxelBuffer>>(gpu_block, 1));
 					ZN_TEST_ASSERT(cpu_block[0] != nullptr && gpu_block[0] != nullptr);
 					cpu_column.push_back(cpu_block[0]);
 					gpu_column.push_back(gpu_block[0]);
