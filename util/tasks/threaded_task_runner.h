@@ -28,6 +28,7 @@ namespace zylann {
 class ThreadedTaskRunner {
 public:
 	static constexpr uint32_t MAX_THREADS = 128;
+	static bool is_current_thread_pool_thread();
 
 	enum State { //
 		STATE_RUNNING = 0,
