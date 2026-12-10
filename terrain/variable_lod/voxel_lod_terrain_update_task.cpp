@@ -52,6 +52,23 @@ void init_sparse_octree_priority_dependency(
 			2.f * transformed_block_radius *
 			VoxelEngine::get_octree_lod_block_region_extent(octree_lod_distance, data_block_size)
 	);
+
+	// Critical box: the parent block (one LOD coarser), grown by half a LOD0 mesh block so both sides of a block seam
+	// qualify. A viewer inside it means this block must subdivide promptly.
+	Vector3f box_center;
+	Vector3f box_half_extent;
+	get_parent_block_box(block_position, lod, data_block_size, data_block_size * 0.5f, box_center, box_half_extent);
+	const Vector3 transformed_box_center =
+			volume_transform.xform(Vector3(box_center.x, box_center.y, box_center.z));
+	const Vector3 transformed_box_half_extent = volume_transform.basis.xform(
+			Vector3(box_half_extent.x, box_half_extent.y, box_half_extent.z)
+	);
+	dep.critical_box_center = to_vec3f(transformed_box_center);
+	dep.critical_box_half_extent = Vector3f(
+			Math::abs(transformed_box_half_extent.x),
+			Math::abs(transformed_box_half_extent.y),
+			Math::abs(transformed_box_half_extent.z)
+	);
 }
 
 // This is only if we want to cache voxel data
