@@ -1687,6 +1687,8 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 	const VoxelInstanceLibraryMultiMeshItem::Settings &settings = item.get_multimesh_settings();
 
 	if (transforms.size() == 0) {
+		block.drop_shown_transforms();
+
 		if (block.multimesh_instance.is_valid()) {
 			block.multimesh_instance.set_multimesh(Ref<MultiMesh>());
 			block.multimesh_instance.destroy();
@@ -1719,6 +1721,12 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 		// TODO Waiting for Godot to expose the method on the resource object
 		// multimesh->set_as_bulk_array(bulk_array);
 		RenderingServer::get_singleton()->multimesh_set_buffer(multimesh->get_rid(), bulk_array);
+
+		block.shown_transforms.resize(transforms.size());
+		for (unsigned int i = 0; i < transforms.size(); ++i) {
+			block.shown_transforms[i] = transforms[i];
+		}
+		block.has_shown = true;
 
 		if (!block.multimesh_instance.is_valid()) {
 			block.multimesh_instance.create();
@@ -2387,6 +2395,8 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 		Span<const uint32_t> ascending_indices,
 		const MMRemovalAction removal_action
 ) {
+	block.drop_shown_transforms();
+
 	ZN_PROFILE_SCOPE();
 
 	Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
@@ -2657,6 +2667,8 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		const bool bidirectional,
 		const MMRemovalAction removal_action
 ) {
+	block.drop_shown_transforms();
+
 	if (!block.multimesh_instance.is_valid()) {
 		// Empty block
 		return;
@@ -2987,6 +2999,7 @@ void VoxelInstancer::on_body_removed(
 	}
 
 	block.drop_unfiltered_transforms();
+	block.drop_shown_transforms();
 
 	if (block.multimesh_instance.is_valid()) {
 		// Remove the multimesh instance
@@ -3528,6 +3541,7 @@ Dictionary VoxelInstancer::debug_get_exclusion_stats() const {
 	d["regenerated_blocks"] = static_cast<int64_t>(_exclusion_stats.regenerated_blocks);
 	d["filtered_instances"] = static_cast<int64_t>(_exclusion_stats.filtered_instances);
 	d["volume_tests"] = static_cast<int64_t>(_exclusion_stats.volume_tests);
+	d["buffer_readbacks"] = static_cast<int64_t>(_exclusion_stats.buffer_readbacks);
 	return d;
 }
 
@@ -3544,6 +3558,7 @@ bool VoxelInstancer::apply_exclusion_filter(
 	if (_exclusion_index.get_volume_count() == 0) {
 		return false;
 	}
+	ZN_PROFILE_SCOPE();
 	const InstancerExclusionIndex::FilterStats stats =
 			_exclusion_index.filter_transforms(layer_id, grid_position, lod_index, transforms);
 	_exclusion_stats.filtered_instances += stats.removed;
@@ -3747,9 +3762,14 @@ void VoxelInstancer::refilter_block(const unsigned int block_index) {
 				// No instance in this block
 				return;
 			}
-			Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
-			ERR_FAIL_COND(multimesh.is_null());
-			ERR_FAIL_COND(!decode_multimesh_transforms(**multimesh, transforms));
+			if (block.has_shown) {
+				transforms = block.shown_transforms;
+			} else {
+				++_exclusion_stats.buffer_readbacks;
+				Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
+				ERR_FAIL_COND(multimesh.is_null());
+				ERR_FAIL_COND(!decode_multimesh_transforms(**multimesh, transforms));
+			}
 		}
 
 		StdVector<Transform3f> unfiltered;
