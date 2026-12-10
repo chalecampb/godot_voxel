@@ -25,6 +25,7 @@
 #include "voxel/test_voxel_data_map.h"
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
+#include "voxel/test_task_priority_lod.h"
 #include "voxel/test_voxel_mesher_cubes.h"
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
@@ -44,7 +45,6 @@
 
 #ifdef VOXEL_ENABLE_MESH_SDF
 #include "voxel/test_mesh_sdf.h"
-#include "voxel/test_task_priority_lod.h"
 #endif
 
 namespace zylann::voxel::tests {

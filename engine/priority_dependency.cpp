@@ -30,7 +30,9 @@ TaskPriority PriorityDependency::evaluate(uint8_t lod_index, uint8_t band2_prior
 	}
 
 	if (out_closest_distance_sq != nullptr) {
-		*out_closest_distance_sq = closest_distance_sq;
+		// Cancellation keeps the former cap: not every streaming path re-requests a dropped task.
+		*out_closest_distance_sq =
+				viewer_positions.size() == 0 ? closest_distance_sq : math::min(closest_distance_sq, 99999.f);
 	}
 
 	// TODO Any way to optimize out the sqrt? Maybe with a fast integer version?
