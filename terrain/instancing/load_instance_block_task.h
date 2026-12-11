@@ -41,6 +41,9 @@ public:
 
 	void run(ThreadedTaskContext &ctx) override;
 
+	// Copied to results, so the instancer can tell if they are still wanted
+	uint32_t request_id = 0;
+
 private:
 	std::shared_ptr<InstancerTaskOutputQueue> _output_queue;
 	Ref<VoxelStream> _stream;

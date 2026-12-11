@@ -266,6 +266,18 @@ void VoxelModifierStack::apply(VoxelBuffer &voxels, AABB aabb) const {
 	}
 }
 
+bool VoxelModifierStack::has_modifier_in_area(const AABB aabb_voxels) const {
+	RWLockRead lock(_stack_lock);
+
+	for (const VoxelModifier *modifier : _stack) {
+		ZN_ASSERT(modifier != nullptr);
+		if (modifier->get_aabb().intersects(aabb_voxels)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void VoxelModifierStack::apply(float &sdf, Vector3f position) const {
 	ZN_PROFILE_SCOPE();
 	RWLockRead lock(_stack_lock);

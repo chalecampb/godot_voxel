@@ -1,5 +1,6 @@
 #include "mesh_block_task.h"
 #include "../storage/voxel_data.h"
+#include "../generators/generate_broad_block.h"
 #include "../terrain/voxel_mesh_block.h"
 #include "../util/dstack.h"
 #include "../util/godot/classes/mesh.h"
@@ -378,6 +379,21 @@ void MeshBlockTask::gather_voxels_gpu(zylann::ThreadedTaskContext &ctx) {
 	const unsigned int min_padding = mesher->get_minimum_padding();
 	const unsigned int max_padding = mesher->get_maximum_padding();
 
+	Ref<VoxelGenerator> generator = meshing_dependency->generator;
+	ERR_FAIL_COND(generator.is_null());
+
+	std::shared_ptr<ComputeShader> generator_shader = generator->get_block_rendering_shader();
+	ERR_FAIL_COND(generator_shader == nullptr);
+	if (!generator_shader->is_compilation_complete()) {
+		ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+		return;
+	}
+	if (!generator_shader->is_compilation_successful()) {
+		gather_voxels_cpu();
+		_stage = 2;
+		return;
+	}
+
 	StdVector<Box3i> boxes_to_generate;
 	Vector3i origin_in_voxels;
 
@@ -400,17 +416,17 @@ void MeshBlockTask::gather_voxels_gpu(zylann::ThreadedTaskContext &ctx) {
 		return;
 	}
 
-	Ref<VoxelGenerator> generator = meshing_dependency->generator;
-	ERR_FAIL_COND(generator.is_null());
-
+	const AABB aabb_voxels(to_vec3(origin_in_voxels), to_vec3(_voxels.get_size() << lod_index));
 	VoxelGenerator::VoxelQueryData generator_query{ _voxels, origin_in_voxels, lod_index };
-	if (generator->generate_broad_block(generator_query)) {
+#ifdef VOXEL_ENABLE_MODIFIERS
+	const VoxelModifierStack *modifiers_ptr = &data->get_modifiers();
+#else
+	const VoxelModifierStack *modifiers_ptr = nullptr;
+#endif
+	if (generate_broad_block_if_unmodified(*generator.ptr(), generator_query, modifiers_ptr, aabb_voxels)) {
 		_stage = 2;
 		return;
 	}
-
-	std::shared_ptr<ComputeShader> generator_shader = generator->get_block_rendering_shader();
-	ERR_FAIL_COND(generator_shader == nullptr);
 
 	GenerateBlockGPUTask *gpu_task = ZN_NEW(GenerateBlockGPUTask);
 	gpu_task->boxes_to_generate = std::move(boxes_to_generate);
@@ -422,7 +438,6 @@ void MeshBlockTask::gather_voxels_gpu(zylann::ThreadedTaskContext &ctx) {
 	gpu_task->consumer_task = this;
 
 #ifdef VOXEL_ENABLE_MODIFIERS
-	const AABB aabb_voxels(to_vec3(origin_in_voxels), to_vec3(_voxels.get_size() << lod_index));
 	StdVector<VoxelModifier::ShaderData> modifiers_shader_data;
 	const VoxelModifierStack &modifiers = data->get_modifiers();
 	modifiers.apply_for_gpu_rendering(modifiers_shader_data, aabb_voxels);
@@ -629,6 +644,7 @@ void MeshBlockTask::apply_result() {
 		// invalid.
 		if (meshing_dependency->valid) {
 			VoxelEngine::BlockMeshOutput o;
+			o.collision_request_ticket = collision_request_ticket;
 			// TODO Check for invalidation due to property changes
 
 			if (_has_run) {

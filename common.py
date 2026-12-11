@@ -72,6 +72,8 @@ def get_sources(env, is_editor_build):
         "storage/metadata/*.cpp",
 
         "generators/generate_block_task.cpp",
+        "generators/gpu_edit_block_generation.cpp",
+        "generators/generate_broad_block.cpp",
         "generators/voxel_generator_script.cpp",
         "generators/voxel_generator.cpp",
 
@@ -189,17 +191,27 @@ def get_sources(env, is_editor_build):
             "tests/util/*.cpp",
 
             "tests/voxel/test_block_serializer.cpp",
+            "tests/voxel/test_collision_block_publication.cpp",
             "tests/voxel/test_curve_range.cpp",
             "tests/voxel/test_edition_funcs.cpp",
+"tests/voxel/test_gpu_edit_generation.cpp",
+            "tests/voxel/test_lod_mesh_update_scheduling.cpp",
+            "tests/voxel/test_instancer_exclusion.cpp",
+            "tests/voxel/test_instancer_query_transforms.cpp",
+            "tests/voxel/test_multimesh_instance_decode.cpp",
+            "tests/voxel/test_first_load_requeue.cpp",
             "tests/voxel/test_octree.cpp",
             "tests/voxel/test_raycast.cpp",
             "tests/voxel/test_region_file.cpp",
             "tests/voxel/test_storage_funcs.cpp",
+            "tests/voxel/test_task_priority_lod.cpp",
             "tests/voxel/test_util.cpp",
             "tests/voxel/test_voxel_buffer.cpp",
+            "tests/voxel/test_voxel_data_lod_cascade.cpp",
             "tests/voxel/test_voxel_data_map.cpp",
             "tests/voxel/test_voxel_graph.cpp",
             "tests/voxel/test_voxel_instancer.cpp",
+            "tests/voxel/test_instancer_conversion.cpp",
             "tests/voxel/test_voxel_mesher_cubes.cpp",
         ]
 
@@ -234,6 +246,9 @@ def get_sources(env, is_editor_build):
             "modifiers/*.cpp",
             "modifiers/godot/*.cpp",
         ]
+
+        if tests_enabled:
+            sources += ["tests/voxel/test_modifier_uniform_block.cpp"]
     
     if sqlite_enabled:
         env.Append(CPPDEFINES={"VOXEL_ENABLE_SQLITE": 1})

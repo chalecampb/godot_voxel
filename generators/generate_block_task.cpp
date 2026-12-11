@@ -1,4 +1,5 @@
 #include "generate_block_task.h"
+#include "generate_broad_block.h"
 #include "../engine/voxel_engine.h"
 #include "../storage/voxel_buffer.h"
 #include "../storage/voxel_data.h"
@@ -85,17 +86,32 @@ void GenerateBlockTask::run_gpu_task(zylann::ThreadedTaskContext &ctx) {
 
 	std::shared_ptr<ComputeShader> generator_shader = generator->get_block_rendering_shader();
 	ERR_FAIL_COND(generator_shader == nullptr);
+	if (!generator_shader->is_compilation_complete()) {
+		ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+		return;
+	}
+	if (!generator_shader->is_compilation_successful()) {
+		run_cpu_generation();
+		run_stream_saving_and_finish();
+		return;
+	}
 
 	const Vector3i origin_in_voxels = (_position << _lod_index) * _block_size;
 
 	ZN_ASSERT(_voxels != nullptr);
+	const Vector3i resolution = Vector3iUtil::create(_block_size);
+	const AABB aabb_voxels(to_vec3(origin_in_voxels), to_vec3(resolution << _lod_index));
+
 	VoxelGenerator::VoxelQueryData generator_query{ *_voxels, origin_in_voxels, _lod_index };
-	if (generator->generate_broad_block(generator_query)) {
+#ifdef VOXEL_ENABLE_MODIFIERS
+	const VoxelModifierStack *modifiers_ptr = _data != nullptr ? &_data->get_modifiers() : nullptr;
+#else
+	const VoxelModifierStack *modifiers_ptr = nullptr;
+#endif
+	if (generate_broad_block_if_unmodified(*generator.ptr(), generator_query, modifiers_ptr, aabb_voxels)) {
 		_stage = 2;
 		return;
 	}
-
-	const Vector3i resolution = Vector3iUtil::create(_block_size);
 
 	GenerateBlockGPUTask *gpu_task = ZN_NEW(GenerateBlockGPUTask);
 	gpu_task->boxes_to_generate.push_back(Box3i(Vector3i(), resolution));
@@ -108,7 +124,6 @@ void GenerateBlockTask::run_gpu_task(zylann::ThreadedTaskContext &ctx) {
 
 #ifdef VOXEL_ENABLE_MODIFIERS
 	if (_data != nullptr) {
-		const AABB aabb_voxels(to_vec3(origin_in_voxels), to_vec3(resolution << _lod_index));
 		StdVector<VoxelModifier::ShaderData> modifiers_shader_data;
 		const VoxelModifierStack &modifiers = _data->get_modifiers();
 		modifiers.apply_for_gpu_rendering(modifiers_shader_data, aabb_voxels);

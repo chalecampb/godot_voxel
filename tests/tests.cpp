@@ -1,4 +1,4 @@
-#include "tests.h"
+﻿#include "tests.h"
 #include "../util/profiling.h"
 #include "../util/testing/test_options.h"
 
@@ -15,15 +15,25 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
+#include "voxel/test_collision_block_publication.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
+#include "voxel/test_lod_mesh_update_scheduling.h"
+#include "voxel/test_instancer_exclusion.h"
+#include "voxel/test_instancer_query_transforms.h"
+#include "voxel/test_multimesh_instance_decode.h"
+#include "voxel/test_first_load_requeue.h"
+#include "voxel/test_gpu_edit_generation.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
+#include "voxel/test_task_priority_lod.h"
 #include "voxel/test_voxel_buffer.h"
+#include "voxel/test_voxel_data_lod_cascade.h"
 #include "voxel/test_voxel_data_map.h"
 #include "voxel/test_voxel_graph.h"
+#include "voxel/test_instancer_conversion.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_mesher_cubes.h"
 
@@ -46,6 +56,10 @@
 #include "voxel/test_mesh_sdf.h"
 #endif
 
+#ifdef VOXEL_ENABLE_MODIFIERS
+#include "voxel/test_modifier_uniform_block.h"
+#endif
+
 namespace zylann::voxel::tests {
 
 #define VOXEL_TEST(fname)                                                                                              \
@@ -58,6 +72,24 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	print_line("------------ Voxel tests begin -------------");
 
 	using namespace zylann::tests;
+
+	// LOD cascade tests run first: a later test that aborts the process would otherwise hide them.
+	VOXEL_TEST(test_voxel_data_lod_cascade_defers_until_parent_loaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_multiple_edits_collapse);
+	VOXEL_TEST(test_voxel_data_lod_cascade_chain_to_lod2);
+	VOXEL_TEST(test_voxel_data_lod_cascade_immediate_when_parent_loaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_drops_entry_when_source_unloaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_reset_clears);
+	VOXEL_TEST(test_gpu_edit_generation_falls_back_to_cpu_without_gpu_path);
+	VOXEL_TEST(test_gpu_edit_wait_registry_cancel_wakes_and_flags);
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_gpu_edit_generation_matches_cpu_at_lod_0_1_2);
+	VOXEL_TEST(test_gpu_runner_drops_cancelled_tasks);
+	VOXEL_TEST(test_gpu_edit_generation_cancel_does_not_wait_for_queue);
+#endif
+	VOXEL_TEST(test_voxel_data_lod_cascade_recascades_after_parent_unloaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_resumes_into_parent_without_voxels);
+	VOXEL_TEST(test_voxel_data_lod_cascade_drops_entry_when_source_reloaded_without_voxels);
 
 	VOXEL_TEST(test_wrap);
 	VOXEL_TEST(test_int32_to_string_base10);
@@ -120,8 +152,31 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_octree_update);
 	VOXEL_TEST(test_octree_find_in_box);
 	VOXEL_TEST(test_get_curve_monotonic_sections);
+	VOXEL_TEST(test_lod_mesh_update_scheduling_requested_collision_only);
+	VOXEL_TEST(test_lod_mesh_update_scheduling_requested_visual_only);
+	VOXEL_TEST(test_lod_mesh_update_scheduling_requested_without_demand_stays_parked);
+	VOXEL_TEST(test_lod_mesh_update_scheduling_active_only_preserves_inactive_demand);
+	VOXEL_TEST(test_lod_mesh_update_scheduling_default_active_block);
+	VOXEL_TEST(test_lod_mesh_update_scheduling_not_sent_is_deduplicated);
+	VOXEL_TEST(test_lod_mesh_update_scheduling_never_realized_stays_parked);
 	VOXEL_TEST(test_voxel_buffer_create);
 	VOXEL_TEST(test_block_serializer);
+	VOXEL_TEST(test_collision_block_publication_default_and_queued_work);
+	VOXEL_TEST(test_collision_block_publication_rejects_zero_and_wrong_tickets);
+	VOXEL_TEST(test_collision_block_publication_exact_empty_and_duplicate);
+	VOXEL_TEST(test_collision_block_publication_exact_body_after_completion);
+	VOXEL_TEST(test_collision_block_publication_edit_invalidates_late_completion);
+	VOXEL_TEST(test_collision_block_publication_clear_and_reuse);
+	VOXEL_TEST(test_collision_block_publication_preserves_unaffected_block);
+	VOXEL_TEST(test_collision_request_tickets_are_positive_and_per_volume);
+	VOXEL_TEST(test_collision_request_ticket_sequence_survives_publication_clear);
+	VOXEL_TEST(test_collision_request_ticket_defaults_on_task_and_output);
+VOXEL_TEST(test_collision_block_result_selection_preserves_current_over_stale_arrival);
+	VOXEL_TEST(test_edited_block_awaiting_first_load_is_requeued);
+	VOXEL_TEST(test_unloaded_or_inactive_block_is_not_requeued_by_first_load_rule);
+VOXEL_TEST(test_collision_segment_coverage_closed_intersections);
+VOXEL_TEST(test_collision_segment_coverage_rejects_invalid_and_over_budget_inputs);
+VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_block_serializer_stream_peer);
 	VOXEL_TEST(test_region_file);
 	VOXEL_TEST(test_voxel_stream_region_files);
@@ -137,8 +192,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_threaded_task_runner_misc);
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
 	VOXEL_TEST(test_task_priority_values);
+	VOXEL_TEST(test_task_priority_lod_subdivision_order);
+	VOXEL_TEST(test_task_priority_lod_distance_beyond_former_clamp);
+	VOXEL_TEST(test_task_priority_lod_critical_parent_box);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_voxel_mesh_sdf_issue463);
+#endif
+#ifdef VOXEL_ENABLE_MODIFIERS
+	VOXEL_TEST(test_modifier_applies_over_uniform_block);
+	VOXEL_TEST(test_modifier_uniform_block_shortcut_kept_without_modifier);
+	VOXEL_TEST(test_modifier_invalidation_box_contains_fractional_aabb);
 #endif
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #ifdef VOXEL_ENABLE_GPU
@@ -148,6 +211,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_slot_map);
 	VOXEL_TEST(test_box_blur);
 	VOXEL_TEST(test_threaded_task_postponing);
+	VOXEL_TEST(test_threaded_task_runner_cancelled_postponed_tasks);
+	VOXEL_TEST(test_threaded_task_runner_postponed_tasks_follow_priority_cancellation);
 	VOXEL_TEST(test_spatial_lock_misc);
 	VOXEL_TEST(test_spatial_lock_spam);
 	VOXEL_TEST(test_spatial_lock_dependent_map_chunks);
@@ -172,7 +237,29 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_transvoxel_issue772);
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
+	VOXEL_TEST(test_multimesh_instance_stride);
+	VOXEL_TEST(test_multimesh_decode_plain_stride);
+	VOXEL_TEST(test_multimesh_decode_skips_color_and_custom_data);
+	VOXEL_TEST(test_multimesh_decode_stride_16_sentinel);
+	VOXEL_TEST(test_multimesh_decode_empty_input);
+	VOXEL_TEST(test_multimesh_decode_clamps_count_to_buffer);
+	VOXEL_TEST(test_multimesh_query_applies_block_transform);
+	VOXEL_TEST(test_multimesh_query_area_filter);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_reproduces_unchanged_triangles);
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+	VOXEL_TEST(test_instance_generator_geometry_seeding_survives_sdf_edit);
+#endif
+	VOXEL_TEST(test_instance_generator_geometry_seeding_layer_decorrelation);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_density);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_modes);
+	VOXEL_TEST(test_instancer_exclusion_membership);
+	VOXEL_TEST(test_instancer_exclusion_index_cells);
+	VOXEL_TEST(test_instancer_exclusion_filter_preserves_order);
+	VOXEL_TEST(test_instancer_exclusion_refresh_queue);
+	VOXEL_TEST(test_instancer_exclusion_stale_result_rejected);
+	VOXEL_TEST(test_instancer_conversion_duplicates_multimesh);
+	VOXEL_TEST(test_instancer_conversion_shares_multimesh);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
@@ -181,6 +268,33 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_set_default_input_by_name);
 	VOXEL_TEST(test_voxel_graph_get_io_indices);
 	VOXEL_TEST(test_voxel_graph_xz_caching);
+	VOXEL_TEST(test_voxel_graph_sgn_load_script_contract);
+	VOXEL_TEST(test_voxel_graph_sgn_clear_script_reverts_ports);
+	VOXEL_TEST(test_voxel_graph_sgn_child_resource_change_invalidates_validation);
+	VOXEL_TEST(test_voxel_graph_sgn_shader_path_property);
+	VOXEL_TEST(test_voxel_graph_sgn_shader_compilation);
+	VOXEL_TEST(test_voxel_graph_sgn_shader_project_file_validation);
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_voxel_graph_sgn_bad_shader_gpu_generation_fallback);
+#endif
+	VOXEL_TEST(test_voxel_graph_script_node_contract);
+	VOXEL_TEST(test_voxel_graph_script_node_cpu_execution);
+	VOXEL_TEST(test_voxel_graph_script_node_debug_compile_does_not_emit_changed);
+	VOXEL_TEST(test_voxel_graph_script_node_port_refresh);
+	VOXEL_TEST(test_voxel_graph_script_node_copy_keeps_connections_after_reload);
+	VOXEL_TEST(test_voxel_graph_script_texture_2d_contract_execution);
+	VOXEL_TEST(test_voxel_graph_script_texture_2d_rejects_invalid_bounds);
+	VOXEL_TEST(test_voxel_graph_script_texture_2d_clamps_and_rebuilds_snapshot_bounds);
+	VOXEL_TEST(test_voxel_graph_script_texture_2d_rejects_missing_contract);
+	VOXEL_TEST(test_voxel_graph_script_texture_2d_persistence_keeps_dynamic_connections);
+	VOXEL_TEST(test_voxel_graph_script_texture_2d_bounds_enable_broad_block_culling);
+#ifdef TOOLS_ENABLED
+	VOXEL_TEST(test_voxel_graph_sgn_inspector_hides_validation_properties);
+	VOXEL_TEST(test_voxel_graph_editor_create_dynamic_layout_node);
+#endif
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_voxel_graph_script_texture_2d_gpu_shader_compiles);
+#endif
 
 	print_line("------------ Voxel tests end -------------");
 }

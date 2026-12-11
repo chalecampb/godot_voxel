@@ -21,6 +21,7 @@ public:
 	uint16_t layer_id;
 	uint8_t lod_index;
 	uint8_t edited_mask;
+	uint32_t request_id = 0;
 	UpMode up_mode;
 	float mesh_block_size;
 	Array surface_arrays;

@@ -10,6 +10,7 @@
 #include "edition/voxel_tool_terrain.h"
 #include "engine/voxel_engine_gd.h"
 #include "generators/graph/node_type_db.h"
+#include "generators/graph/voxel_graph_script_node.h"
 #include "generators/graph/voxel_generator_graph.h"
 #include "generators/multipass/voxel_generator_multipass_cb.h"
 #include "generators/voxel_generator_script.h"
@@ -39,6 +40,7 @@
 #include "terrain/fixed_lod/voxel_terrain.h"
 #include "terrain/fixed_lod/voxel_terrain_multiplayer_synchronizer.h"
 #include "terrain/variable_lod/voxel_lod_terrain.h"
+#include "terrain/variable_lod/collision_segment_coverage.h"
 #include "terrain/voxel_a_star_grid_3d.h"
 #include "terrain/voxel_mesh_block.h"
 #include "terrain/voxel_save_completion_tracker.h"
@@ -73,6 +75,7 @@
 #include "terrain/instancing/voxel_instance_library_multimesh_item.h"
 #include "terrain/instancing/voxel_instance_library_scene_item.h"
 #include "terrain/instancing/voxel_instancer.h"
+#include "terrain/instancing/voxel_instancer_exclusion_volume.h"
 #include "terrain/instancing/voxel_instancer_rigidbody.h"
 #endif
 
@@ -281,6 +284,9 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<VoxelDataBlockEnterInfo>();
 		ClassDB::register_class<VoxelSaveCompletionTracker>();
 		ClassDB::register_class<pg::VoxelGraphFunction>();
+		ClassDB::register_class<pg::VoxelGraphScriptNodePort>();
+		ClassDB::register_class<pg::VoxelGraphScriptNodeParameter>();
+		ClassDB::register_class<pg::VoxelGraphScriptNode>();
 
 		// Storage
 		ClassDB::register_class<zylann::voxel::godot::VoxelBuffer>();
@@ -353,6 +359,7 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<VoxelInstanceLibrarySceneItem>();
 		ClassDB::register_class<VoxelInstanceGenerator>();
 
+		ClassDB::register_class<VoxelInstancerExclusionVolume>();
 		ClassDB::register_class<VoxelInstancer>();
 		ClassDB::register_class<VoxelInstanceComponent>();
 		ClassDB::register_abstract_class<VoxelInstancerRigidBody>();
@@ -592,10 +599,12 @@ void uninitialize_voxel_module(ModuleInitializationLevel p_level) {
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 		VoxelMesherTransvoxel::free_static_resources();
 #endif
+		zylann::voxel::godot::VoxelEngine::destroy_singleton();
+		// Destroying the engine releases tasks which were still queued or interrupted at exit. Their resources (such as
+		// generators) can use string names and graph node types while they are destroyed, so these must outlive it.
+		VoxelEngine::destroy_singleton();
 		VoxelStringNames::destroy_singleton();
 		pg::NodeTypeDB::destroy_singleton();
-		zylann::voxel::godot::VoxelEngine::destroy_singleton();
-		VoxelEngine::destroy_singleton();
 
 		// Do this last as VoxelEngine might still be holding some refs to voxel blocks
 		VoxelMemoryPool::destroy_singleton();
