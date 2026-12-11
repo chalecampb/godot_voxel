@@ -75,6 +75,7 @@ public:
 	Variant get_attached_script() const;
 	bool reload_attached_script();
 	bool reload_script_contract(String path);
+	bool _apply_script_contract(String path, bool p_replace_cache);
 	void refresh_metadata();
 	static Variant create_default_graph_node_resource();
 	static void compile_graph_node(CompileContext &ctx);
