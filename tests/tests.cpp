@@ -23,6 +23,7 @@
 #include "voxel/test_instancer_query_transforms.h"
 #include "voxel/test_multimesh_instance_decode.h"
 #include "voxel/test_first_load_requeue.h"
+#include "voxel/test_pending_mesh_update_removal.h"
 #include "voxel/test_gpu_edit_generation.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
@@ -174,6 +175,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 VOXEL_TEST(test_collision_block_result_selection_preserves_current_over_stale_arrival);
 	VOXEL_TEST(test_edited_block_awaiting_first_load_is_requeued);
 	VOXEL_TEST(test_unloaded_or_inactive_block_is_not_requeued_by_first_load_rule);
+	VOXEL_TEST(test_pending_mesh_update_removal_keeps_moved_index_valid);
 VOXEL_TEST(test_collision_segment_coverage_closed_intersections);
 VOXEL_TEST(test_collision_segment_coverage_rejects_invalid_and_over_budget_inputs);
 VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);

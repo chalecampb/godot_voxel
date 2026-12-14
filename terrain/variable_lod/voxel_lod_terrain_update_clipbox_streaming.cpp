@@ -919,10 +919,7 @@ void unview_mesh_box(
 					mesh_block.cancellation_token.cancel();
 				}
 
-				if (mesh_block.update_list_index != -1) {
-					unordered_remove(lod.mesh_blocks_pending_update, mesh_block.update_list_index);
-					mesh_block.update_list_index = -1;
-				}
+				VoxelLodTerrainUpdateData::remove_pending_mesh_update(lod, mesh_block);
 
 				// TODO What if a viewer causes unload, then another one updates afterward and would have kept the mesh
 				// loaded? That will trigger a reload, but if mesh load is fast, what if the main thread unloads the new
