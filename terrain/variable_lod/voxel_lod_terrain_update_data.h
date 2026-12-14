@@ -4,6 +4,7 @@
 #include "../../constants/voxel_constants.h"
 #include "../../generators/voxel_generator.h"
 #include "../../streams/voxel_stream.h"
+#include "../../util/containers/container_funcs.h"
 #include "../../util/containers/fixed_array.h"
 #include "../../util/containers/std_map.h"
 #include "../../util/containers/std_unordered_map.h"
@@ -226,6 +227,24 @@ struct VoxelLodTerrainUpdateData {
 			return loading_blocks.find(pos) != loading_blocks.end();
 		}
 	};
+
+	// Removes a mesh block's entry from the pending update list. The removal moves the last entry into the freed slot,
+	// so the index stored in that entry's block has to follow, otherwise removing it later writes out of bounds.
+	static inline void remove_pending_mesh_update(Lod &lod, MeshBlockState &mesh_block) {
+		if (mesh_block.update_list_index == -1) {
+			return;
+		}
+		const unsigned int index = mesh_block.update_list_index;
+		unordered_remove(lod.mesh_blocks_pending_update, index);
+		mesh_block.update_list_index = -1;
+
+		if (index < lod.mesh_blocks_pending_update.size()) {
+			auto moved_it = lod.mesh_map_state.map.find(lod.mesh_blocks_pending_update[index].position);
+			if (moved_it != lod.mesh_map_state.map.end()) {
+				moved_it->second.update_list_index = index;
+			}
+		}
+	}
 
 	struct AsyncEdit {
 		IThreadedTask *task;
