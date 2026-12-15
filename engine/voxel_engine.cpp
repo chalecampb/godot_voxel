@@ -50,8 +50,33 @@ VoxelEngine::VoxelEngine(Config config) {
 	const int maximum_thread_count =
 			math::max(hw_threads_hint - config.thread_count_margin_below_max, config.thread_count_minimum);
 	const int thread_count_by_ratio = int(Math::round(float(config.thread_count_ratio_over_max) * hw_threads_hint));
-	const int thread_count = math::clamp(thread_count_by_ratio, config.thread_count_minimum, maximum_thread_count);
+	int thread_count = math::clamp(thread_count_by_ratio, config.thread_count_minimum, maximum_thread_count);
+	const char *thread_count_source = "settings";
+	{
+		// Optional per-process override, for example a headless server that must leave cores for its sim thread.
+		// Applied before the pool is created; clamped to the same limits as the project settings.
+		const String option_prefix = "--voxel-worker-threads=";
+		const PackedStringArray command_line_arguments = zylann::godot::get_command_line_arguments();
+		for (const String &argument : command_line_arguments) {
+			if (!argument.begins_with(option_prefix)) {
+				continue;
+			}
+			const String value = argument.substr(option_prefix.length());
+			if (!value.is_valid_int() || value.to_int() < 1) {
+				ZN_PRINT_ERROR(format(
+						"Voxel: invalid {} value '{}'; using the computed worker thread count",
+						String(option_prefix).utf8().get_data(),
+						value.utf8().get_data()
+				));
+				break;
+			}
+			thread_count = math::clamp(int(value.to_int()), config.thread_count_minimum, maximum_thread_count);
+			thread_count_source = "cmdline";
+			break;
+		}
+	}
 	ZN_PRINT_VERBOSE(format("Voxel: automatic thread count set to {}", thread_count));
+	zylann::print_line(format("VoxelEngine: worker threads={} (source={})", thread_count, thread_count_source));
 
 	if (thread_count > hw_threads_hint) {
 		ZN_PRINT_WARNING("Configured thread count exceeds hardware thread count. Performance may not be optimal");
