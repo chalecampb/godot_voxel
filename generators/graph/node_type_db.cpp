@@ -4,6 +4,7 @@
 #include "../../util/string/format.h"
 #include "image_range_grid.h"
 #include "nodes/curve.h"
+#include "nodes/eroded_terrain_height.h"
 #include "nodes/image.h"
 #include "nodes/inputs.h"
 #include "nodes/math_funcs.h"
@@ -82,6 +83,7 @@ NodeTypeDB::NodeTypeDB() {
 	register_misc_nodes(types);
 	register_noise_nodes(types);
 	register_sdf_nodes(types);
+	register_eroded_terrain_height_node(types);
 
 	CRASH_COND(_expression_functions.size() > 0);
 

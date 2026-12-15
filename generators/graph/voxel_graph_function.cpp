@@ -2366,6 +2366,7 @@ void VoxelGraphFunction::_bind_methods() {
 	BIND_ENUM_CONSTANT(NODE_FAST_NOISE_2_2D);
 	BIND_ENUM_CONSTANT(NODE_FAST_NOISE_2_3D);
 #endif
+	BIND_ENUM_CONSTANT(NODE_ERODED_TERRAIN_HEIGHT);
 }
 
 } // namespace zylann::voxel::pg

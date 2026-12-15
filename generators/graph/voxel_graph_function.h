@@ -110,6 +110,9 @@ public:
 		NODE_FAST_NOISE_2_3D,
 #endif
 
+		// Native CPU/GPU port of the eroded terrain height graph function (WRLD-08).
+		NODE_ERODED_TERRAIN_HEIGHT,
+
 		NODE_TYPE_COUNT
 	};
 
