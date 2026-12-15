@@ -10,6 +10,12 @@ void test_instance_generator_geometry_seeding_survives_sdf_edit();
 void test_instance_generator_geometry_seeding_layer_decorrelation();
 void test_instance_generator_geometry_seeding_density();
 void test_instance_generator_geometry_seeding_modes();
+void test_instance_generator_max_slope_noise_default_is_inert();
+void test_instance_generator_max_slope_noise_moves_the_limit();
+void test_instance_generator_max_slope_noise_is_world_space_across_blocks_and_lod();
+void test_instance_generator_max_slope_noise_is_deterministic();
+void test_instance_generator_max_slope_noise_with_falloff();
+void test_instance_generator_max_slope_noise_properties_round_trip();
 
 } // namespace zylann::voxel::tests
 

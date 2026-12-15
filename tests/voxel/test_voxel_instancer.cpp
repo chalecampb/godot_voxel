@@ -610,4 +610,408 @@ void test_instance_generator_geometry_seeding_modes() {
 	}
 }
 
+namespace {
+namespace max_slope_noise {
+
+constexpr int QUADS = 16;
+constexpr float PLANE_SLOPE_DEGREES = 40.f;
+constexpr float LIMIT_DEGREES = 35.f;
+constexpr float NOISE_DEGREES = 50.f;
+// With the plane above, a candidate is kept when `PLANE_SLOPE_DEGREES <= LIMIT_DEGREES + NOISE_DEGREES * noise`
+constexpr float KEEP_NOISE_THRESHOLD = (PLANE_SLOPE_DEGREES - LIMIT_DEGREES) / NOISE_DEGREES;
+
+// Plane of constant slope, tilted around the Z axis, with a constant normal
+Array make_plane(const float slope_degrees) {
+	const float slope = Math::deg_to_rad(slope_degrees);
+	const Vector3 normal(Math::sin(slope), Math::cos(slope), 0.f);
+	const int stride = QUADS + 1;
+
+	PackedVector3Array vertices;
+	PackedVector3Array normals;
+	vertices.resize(stride * stride);
+	normals.resize(stride * stride);
+	for (int z = 0; z < stride; ++z) {
+		for (int x = 0; x < stride; ++x) {
+			vertices.set(z * stride + x, Vector3(x, -float(x) * Math::tan(slope), z));
+			normals.set(z * stride + x, normal);
+		}
+	}
+	PackedInt32Array indices;
+	for (int z = 0; z < QUADS; ++z) {
+		for (int x = 0; x < QUADS; ++x) {
+			const int a = z * stride + x;
+			const int b = a + 1;
+			const int c = a + stride;
+			const int d = c + 1;
+			indices.push_back(a);
+			indices.push_back(b);
+			indices.push_back(c);
+			indices.push_back(b);
+			indices.push_back(d);
+			indices.push_back(c);
+		}
+	}
+	Array arrays;
+	arrays.resize(ArrayMesh::ARRAY_MAX);
+	arrays[ArrayMesh::ARRAY_VERTEX] = vertices;
+	arrays[ArrayMesh::ARRAY_NORMAL] = normals;
+	arrays[ArrayMesh::ARRAY_INDEX] = indices;
+	return arrays;
+}
+
+// Height field whose slope varies between 0 and about 50 degrees along X
+Array make_wavy_surface() {
+	const int stride = QUADS + 1;
+	PackedVector3Array vertices;
+	PackedVector3Array normals;
+	vertices.resize(stride * stride);
+	normals.resize(stride * stride);
+	for (int z = 0; z < stride; ++z) {
+		for (int x = 0; x < stride; ++x) {
+			const float h = 2.5f * Math::sin(0.5f * x) + 0.3f * z;
+			const float dhdx = 1.25f * Math::cos(0.5f * x);
+			vertices.set(z * stride + x, Vector3(x, h, z));
+			normals.set(z * stride + x, Vector3(-dhdx, 1.f, -0.3f).normalized());
+		}
+	}
+	PackedInt32Array indices;
+	for (int z = 0; z < QUADS; ++z) {
+		for (int x = 0; x < QUADS; ++x) {
+			const int a = z * stride + x;
+			indices.push_back(a);
+			indices.push_back(a + 1);
+			indices.push_back(a + stride);
+			indices.push_back(a + 1);
+			indices.push_back(a + stride + 1);
+			indices.push_back(a + stride);
+		}
+	}
+	Array arrays;
+	arrays.resize(ArrayMesh::ARRAY_MAX);
+	arrays[ArrayMesh::ARRAY_VERTEX] = vertices;
+	arrays[ArrayMesh::ARRAY_NORMAL] = normals;
+	arrays[ArrayMesh::ARRAY_INDEX] = indices;
+	return arrays;
+}
+
+Ref<FastNoiseLite> make_noise() {
+	Ref<FastNoiseLite> noise;
+	noise.instantiate();
+	noise->set_seed(11);
+	noise->set_frequency(0.15f);
+	return noise;
+}
+
+Ref<VoxelInstanceGenerator> make_generator(const float max_slope_degrees, const float falloff_degrees) {
+	Ref<VoxelInstanceGenerator> generator;
+	generator.instantiate();
+	generator->set_emit_mode(VoxelInstanceGenerator::EMIT_FROM_FACES);
+	generator->set_density(4.f);
+	generator->set_noise_dimension(VoxelInstanceGenerator::DIMENSION_2D);
+	generator->set_max_slope_degrees(max_slope_degrees);
+	generator->set_max_slope_falloff_degrees(falloff_degrees);
+	return generator;
+}
+
+// Properties are accessed by name so the tests also verify what scripts and resources see
+void set_slope_noise(VoxelInstanceGenerator &generator, Ref<FastNoiseLite> noise, const float degrees) {
+	generator.set(StringName("max_slope_noise"), noise);
+	generator.set(StringName("max_slope_noise_degrees"), degrees);
+}
+
+StdVector<Transform3f> generate(
+		VoxelInstanceGenerator &generator,
+		const Array &arrays,
+		const Vector3i grid_position,
+		const int lod_index,
+		const float block_size
+) {
+	StdVector<Transform3f> transforms;
+	generator.generate_transforms(
+			transforms,
+			grid_position,
+			lod_index,
+			1,
+			arrays,
+			-1,
+			-1,
+			UP_MODE_POSITIVE_Y,
+			0xff,
+			block_size,
+			Ref<VoxelGenerator>()
+	);
+	return transforms;
+}
+
+bool same_bits(const Transform3f &a, const Transform3f &b) {
+	return memcmp(&a, &b, sizeof(Transform3f)) == 0;
+}
+
+bool same_set(const StdVector<Transform3f> &a, const StdVector<Transform3f> &b) {
+	if (a.size() != b.size()) {
+		return false;
+	}
+	for (size_t i = 0; i < a.size(); ++i) {
+		if (!same_bits(a[i], b[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool contains_origin(const StdVector<Transform3f> &transforms, const Transform3f &t) {
+	for (const Transform3f &other : transforms) {
+		if (memcmp(&other.origin, &t.origin, sizeof(Vector3f)) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+float noise_at_world(
+		const FastNoiseLite &noise,
+		const Transform3f &t,
+		const Vector3i grid_position,
+		const float block_size
+) {
+	const Vector3 world = to_vec3(t.origin) + Vector3(grid_position) * block_size;
+	return math::clamp(float(noise.get_noise_2d(world.x, world.z)), -1.f, 1.f);
+}
+
+// Checks, for one block of the plane, that the kept candidates are exactly those whose world-space noise value lets
+// the shifted limit through. Returns the numbers of candidates and kept instances.
+void check_hard_limit_matches_world_noise(
+		const Vector3i grid_position,
+		const int lod_index,
+		const float block_size,
+		unsigned int &out_candidate_count,
+		unsigned int &out_kept_count
+) {
+	const Array plane = make_plane(PLANE_SLOPE_DEGREES);
+	Ref<FastNoiseLite> noise = make_noise();
+
+	// Candidate positions do not depend on the slope filter
+	Ref<VoxelInstanceGenerator> all_generator = make_generator(180.f, 0.f);
+	const StdVector<Transform3f> candidates = generate(**all_generator, plane, grid_position, lod_index, block_size);
+
+	Ref<VoxelInstanceGenerator> generator = make_generator(LIMIT_DEGREES, 0.f);
+	set_slope_noise(**generator, noise, NOISE_DEGREES);
+	const StdVector<Transform3f> kept = generate(**generator, plane, grid_position, lod_index, block_size);
+
+	unsigned int checked = 0;
+	for (const Transform3f &t : candidates) {
+		const float n = noise_at_world(**noise, t, grid_position, block_size);
+		if (Math::abs(n - KEEP_NOISE_THRESHOLD) < 1e-3f) {
+			continue;
+		}
+		++checked;
+		ZN_TEST_ASSERT(contains_origin(kept, t) == (n > KEEP_NOISE_THRESHOLD));
+	}
+	ZN_TEST_ASSERT(checked > 200);
+	for (const Transform3f &t : kept) {
+		ZN_TEST_ASSERT(contains_origin(candidates, t));
+	}
+	out_candidate_count = candidates.size();
+	out_kept_count = kept.size();
+}
+
+} // namespace max_slope_noise
+} // namespace
+
+// Requirements: WRLD-12
+void test_instance_generator_max_slope_noise_default_is_inert() {
+	using namespace max_slope_noise;
+
+	// The properties exist, and default to no noise
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(30.f, 10.f);
+		const Variant degrees = generator->get(StringName("max_slope_noise_degrees"));
+		ZN_TEST_ASSERT(degrees.get_type() == Variant::FLOAT);
+		ZN_TEST_ASSERT(float(degrees) == 0.f);
+		const Variant noise = generator->get(StringName("max_slope_noise"));
+		ZN_TEST_ASSERT(noise.get_type() == Variant::NIL || Ref<Resource>(noise).is_null());
+	}
+
+	const Array surface = make_wavy_surface();
+
+	Ref<VoxelInstanceGenerator> untouched = make_generator(30.f, 10.f);
+	const StdVector<Transform3f> reference = generate(**untouched, surface, Vector3i(1, 0, 2), 0, 16.f);
+	ZN_TEST_ASSERT(reference.size() > 100);
+
+	// Noise assigned but zero amount: identical, bit for bit
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(30.f, 10.f);
+		set_slope_noise(**generator, make_noise(), 0.f);
+		ZN_TEST_ASSERT(same_set(reference, generate(**generator, surface, Vector3i(1, 0, 2), 0, 16.f)));
+	}
+	// Amount without noise: identical, bit for bit
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(30.f, 10.f);
+		set_slope_noise(**generator, Ref<FastNoiseLite>(), 20.f);
+		ZN_TEST_ASSERT(same_set(reference, generate(**generator, surface, Vector3i(1, 0, 2), 0, 16.f)));
+	}
+	// Both set: the result differs, so the comparisons above are meaningful
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(30.f, 10.f);
+		set_slope_noise(**generator, make_noise(), 20.f);
+		ZN_TEST_ASSERT(!same_set(reference, generate(**generator, surface, Vector3i(1, 0, 2), 0, 16.f)));
+	}
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_max_slope_noise_moves_the_limit() {
+	using namespace max_slope_noise;
+
+	unsigned int candidate_count = 0;
+	unsigned int kept_count = 0;
+	check_hard_limit_matches_world_noise(Vector3i(2, 0, 3), 0, 16.f, candidate_count, kept_count);
+	// Neither everything nor nothing is kept: the limit really is patchy
+	ZN_TEST_ASSERT(kept_count > candidate_count / 20);
+	ZN_TEST_ASSERT(kept_count < candidate_count - candidate_count / 20);
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_max_slope_noise_is_world_space_across_blocks_and_lod() {
+	using namespace max_slope_noise;
+
+	// The same local mesh in two adjacent blocks: each follows the noise at its own world position, so a block does not
+	// repeat the pattern of its neighbor, and the pattern is continuous where they meet
+	unsigned int candidate_count = 0;
+	unsigned int kept_count_a = 0;
+	unsigned int kept_count_b = 0;
+	check_hard_limit_matches_world_noise(Vector3i(0, 0, 0), 0, 16.f, candidate_count, kept_count_a);
+	check_hard_limit_matches_world_noise(Vector3i(1, 0, 0), 0, 16.f, candidate_count, kept_count_b);
+
+	{
+		const Array plane = make_plane(PLANE_SLOPE_DEGREES);
+		Ref<VoxelInstanceGenerator> generator = make_generator(LIMIT_DEGREES, 0.f);
+		set_slope_noise(**generator, make_noise(), NOISE_DEGREES);
+		const StdVector<Transform3f> a = generate(**generator, plane, Vector3i(0, 0, 0), 0, 16.f);
+		const StdVector<Transform3f> b = generate(**generator, plane, Vector3i(1, 0, 0), 0, 16.f);
+		ZN_TEST_ASSERT(!same_set(a, b));
+	}
+
+	// A coarser LOD has a larger world-space block size, and the same rule applies
+	check_hard_limit_matches_world_noise(Vector3i(1, 0, 2), 1, 32.f, candidate_count, kept_count_a);
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_max_slope_noise_is_deterministic() {
+	using namespace max_slope_noise;
+
+	const Array surface = make_wavy_surface();
+	Ref<VoxelInstanceGenerator> generator = make_generator(30.f, 10.f);
+	set_slope_noise(**generator, make_noise(), 20.f);
+
+	const StdVector<Transform3f> a = generate(**generator, surface, Vector3i(3, 1, -2), 0, 16.f);
+	const StdVector<Transform3f> b = generate(**generator, surface, Vector3i(3, 1, -2), 0, 16.f);
+	ZN_TEST_ASSERT(a.size() > 50);
+	ZN_TEST_ASSERT(same_set(a, b));
+
+	// A second generator with the same settings gives the same result
+	Ref<VoxelInstanceGenerator> other = make_generator(30.f, 10.f);
+	set_slope_noise(**other, make_noise(), 20.f);
+	ZN_TEST_ASSERT(same_set(a, generate(**other, surface, Vector3i(3, 1, -2), 0, 16.f)));
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_max_slope_noise_with_falloff() {
+	using namespace max_slope_noise;
+
+	const float falloff = 10.f;
+	const Array plane = make_plane(PLANE_SLOPE_DEGREES);
+	const Vector3i grid_position(0, 0, 1);
+	Ref<FastNoiseLite> noise = make_noise();
+
+	Ref<VoxelInstanceGenerator> all_generator = make_generator(180.f, 0.f);
+	const StdVector<Transform3f> candidates = generate(**all_generator, plane, grid_position, 0, 16.f);
+
+	Ref<VoxelInstanceGenerator> generator = make_generator(LIMIT_DEGREES, falloff);
+	set_slope_noise(**generator, noise, NOISE_DEGREES);
+	const StdVector<Transform3f> kept = generate(**generator, plane, grid_position, 0, 16.f);
+
+	// The shifted limit is `LIMIT_DEGREES + NOISE_DEGREES * n`, and density fades over `falloff` degrees below it
+	const float always_keep_threshold = (PLANE_SLOPE_DEGREES + falloff - LIMIT_DEGREES) / NOISE_DEGREES;
+	unsigned int band_count = 0;
+	unsigned int band_kept_count = 0;
+	for (const Transform3f &t : candidates) {
+		const float n = noise_at_world(**noise, t, grid_position, 16.f);
+		if (Math::abs(n - KEEP_NOISE_THRESHOLD) < 1e-3f || Math::abs(n - always_keep_threshold) < 1e-3f) {
+			continue;
+		}
+		const bool is_kept = contains_origin(kept, t);
+		if (n < KEEP_NOISE_THRESHOLD) {
+			ZN_TEST_ASSERT(!is_kept);
+		} else if (n > always_keep_threshold) {
+			ZN_TEST_ASSERT(is_kept);
+		} else {
+			++band_count;
+			band_kept_count += is_kept ? 1 : 0;
+		}
+	}
+	// Inside the falloff band density is partial: some candidates are kept and some are not
+	ZN_TEST_ASSERT(band_count > 20);
+	ZN_TEST_ASSERT(band_kept_count > 0);
+	ZN_TEST_ASSERT(band_kept_count < band_count);
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_max_slope_noise_properties_round_trip() {
+	using namespace max_slope_noise;
+
+	Ref<VoxelInstanceGenerator> generator = make_generator(30.f, 10.f);
+	Ref<FastNoiseLite> noise = make_noise();
+
+	generator->set(StringName("max_slope_noise_degrees"), -5.f);
+	ZN_TEST_ASSERT(float(generator->get(StringName("max_slope_noise_degrees"))) == 0.f);
+	generator->set(StringName("max_slope_noise_degrees"), 400.f);
+	ZN_TEST_ASSERT(float(generator->get(StringName("max_slope_noise_degrees"))) == 90.f);
+
+	set_slope_noise(**generator, noise, 12.5f);
+	ZN_TEST_ASSERT(generator->get(StringName("max_slope_noise")).get_type() == Variant::OBJECT);
+
+	// Resources are copied through their stored properties
+	Ref<VoxelInstanceGenerator> copy = generator->duplicate();
+	ZN_TEST_ASSERT(copy.is_valid());
+	ZN_TEST_ASSERT(float(copy->get(StringName("max_slope_noise_degrees"))) == 12.5f);
+	ZN_TEST_ASSERT(Ref<FastNoiseLite>(copy->get(StringName("max_slope_noise"))).is_valid());
+
+	// Both properties are stored with the resource
+	List<PropertyInfo> properties;
+	generator->get_property_list(&properties);
+	bool found_noise = false;
+	bool found_degrees = false;
+	for (const PropertyInfo &p : properties) {
+		if (p.name == "max_slope_noise") {
+			found_noise = (p.usage & PROPERTY_USAGE_STORAGE) != 0;
+		} else if (p.name == "max_slope_noise_degrees") {
+			found_degrees = (p.usage & PROPERTY_USAGE_STORAGE) != 0;
+		}
+	}
+	ZN_TEST_ASSERT(found_noise);
+	ZN_TEST_ASSERT(found_degrees);
+
+#ifdef TOOLS_ENABLED
+	// The amount is hidden in the inspector while there is no noise to apply it to
+	{
+		Ref<VoxelInstanceGenerator> without_noise = make_generator(30.f, 10.f);
+		List<PropertyInfo> properties_without_noise;
+		without_noise->get_property_list(&properties_without_noise);
+		bool found = false;
+		for (const PropertyInfo &p : properties_without_noise) {
+			if (p.name == "max_slope_noise_degrees") {
+				found = true;
+				ZN_TEST_ASSERT((p.usage & PROPERTY_USAGE_EDITOR) == 0);
+			}
+		}
+		ZN_TEST_ASSERT(found);
+		for (const PropertyInfo &p : properties) {
+			if (p.name == "max_slope_noise_degrees") {
+				ZN_TEST_ASSERT((p.usage & PROPERTY_USAGE_EDITOR) != 0);
+			}
+		}
+	}
+#endif
+}
+
 } // namespace zylann::voxel::tests
