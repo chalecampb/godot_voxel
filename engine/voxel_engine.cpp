@@ -56,7 +56,8 @@ VoxelEngine::VoxelEngine(Config config) {
 		// Optional per-process override, for example a headless server that must leave cores for its sim thread.
 		// Applied before the pool is created; clamped to the same limits as the project settings.
 		const String option_prefix = "--voxel-worker-threads=";
-		const PackedStringArray command_line_arguments = zylann::godot::get_command_line_arguments();
+		PackedStringArray command_line_arguments = zylann::godot::get_command_line_arguments();
+		command_line_arguments.append_array(zylann::godot::get_command_line_user_arguments());
 		for (const String &argument : command_line_arguments) {
 			if (!argument.begins_with(option_prefix)) {
 				continue;
