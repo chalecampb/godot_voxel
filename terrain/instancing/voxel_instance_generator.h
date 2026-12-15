@@ -113,6 +113,12 @@ public:
 	void set_max_slope_falloff_degrees(float p_degrees);
 	float get_max_slope_falloff_degrees() const;
 
+	void set_max_slope_noise(Ref<Noise> noise);
+	Ref<Noise> get_max_slope_noise() const;
+
+	void set_max_slope_noise_degrees(float p_degrees);
+	float get_max_slope_noise_degrees() const;
+
 	void set_min_height(float h);
 	float get_min_height() const;
 
@@ -212,6 +218,8 @@ private:
 	float _max_slope_degrees = 180.f;
 	float _min_slope_falloff_degrees = 0.f;
 	float _max_slope_falloff_degrees = 0.f;
+	Ref<Noise> _max_slope_noise;
+	float _max_slope_noise_degrees = 0.f;
 
 	bool _random_vertical_flip = false;
 	bool _random_rotation = true;
