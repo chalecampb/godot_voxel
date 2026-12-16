@@ -1014,4 +1014,394 @@ void test_instance_generator_max_slope_noise_properties_round_trip() {
 #endif
 }
 
+namespace {
+namespace min_height_noise {
+
+constexpr int QUADS = 16;
+constexpr float PLANE_HEIGHT = 6.f;
+constexpr float MIN_HEIGHT = 5.f;
+constexpr float NOISE_DISTANCE = 10.f;
+// With the plane above, a candidate is kept when `PLANE_HEIGHT >= MIN_HEIGHT + NOISE_DISTANCE * noise`
+constexpr float KEEP_NOISE_THRESHOLD = (PLANE_HEIGHT - MIN_HEIGHT) / NOISE_DISTANCE;
+
+// Grid surface with the given height at each vertex
+template <typename F>
+Array make_surface(F height) {
+	const int stride = QUADS + 1;
+	PackedVector3Array vertices;
+	PackedVector3Array normals;
+	vertices.resize(stride * stride);
+	normals.resize(stride * stride);
+	for (int z = 0; z < stride; ++z) {
+		for (int x = 0; x < stride; ++x) {
+			vertices.set(z * stride + x, Vector3(x, height(x, z), z));
+			normals.set(z * stride + x, Vector3(0, 1, 0));
+		}
+	}
+	PackedInt32Array indices;
+	for (int z = 0; z < QUADS; ++z) {
+		for (int x = 0; x < QUADS; ++x) {
+			const int a = z * stride + x;
+			indices.push_back(a);
+			indices.push_back(a + 1);
+			indices.push_back(a + stride);
+			indices.push_back(a + 1);
+			indices.push_back(a + stride + 1);
+			indices.push_back(a + stride);
+		}
+	}
+	Array arrays;
+	arrays.resize(ArrayMesh::ARRAY_MAX);
+	arrays[ArrayMesh::ARRAY_VERTEX] = vertices;
+	arrays[ArrayMesh::ARRAY_NORMAL] = normals;
+	arrays[ArrayMesh::ARRAY_INDEX] = indices;
+	return arrays;
+}
+
+Array make_flat_plane() {
+	return make_surface([](int, int) { return PLANE_HEIGHT; });
+}
+
+// Height varying between about -2.5 and 7.3
+Array make_wavy_surface() {
+	return make_surface([](int x, int z) { return float(2.5f * Math::sin(0.5f * x) + 0.3f * z); });
+}
+
+Ref<FastNoiseLite> make_noise() {
+	Ref<FastNoiseLite> noise;
+	noise.instantiate();
+	noise->set_seed(11);
+	noise->set_frequency(0.15f);
+	return noise;
+}
+
+Ref<VoxelInstanceGenerator> make_generator(const float min_height, const float falloff) {
+	Ref<VoxelInstanceGenerator> generator;
+	generator.instantiate();
+	generator->set_emit_mode(VoxelInstanceGenerator::EMIT_FROM_FACES);
+	generator->set_density(4.f);
+	generator->set_noise_dimension(VoxelInstanceGenerator::DIMENSION_2D);
+	generator->set_min_height(min_height);
+	generator->set_min_height_falloff(falloff);
+	return generator;
+}
+
+// A generator which leaves the height filter at its defaults
+Ref<VoxelInstanceGenerator> make_unfiltered_generator() {
+	Ref<VoxelInstanceGenerator> generator;
+	generator.instantiate();
+	generator->set_emit_mode(VoxelInstanceGenerator::EMIT_FROM_FACES);
+	generator->set_density(4.f);
+	generator->set_noise_dimension(VoxelInstanceGenerator::DIMENSION_2D);
+	return generator;
+}
+
+// Properties are accessed by name so the tests also verify what scripts and resources see
+void set_height_noise(VoxelInstanceGenerator &generator, Ref<FastNoiseLite> noise, const float distance) {
+	generator.set(StringName("min_height_noise"), noise);
+	generator.set(StringName("min_height_noise_distance"), distance);
+}
+
+StdVector<Transform3f> generate(
+		VoxelInstanceGenerator &generator,
+		const Array &arrays,
+		const Vector3i grid_position,
+		const int lod_index,
+		const float block_size
+) {
+	StdVector<Transform3f> transforms;
+	generator.generate_transforms(
+			transforms,
+			grid_position,
+			lod_index,
+			1,
+			arrays,
+			-1,
+			-1,
+			UP_MODE_POSITIVE_Y,
+			0xff,
+			block_size,
+			Ref<VoxelGenerator>()
+	);
+	return transforms;
+}
+
+bool same_set(const StdVector<Transform3f> &a, const StdVector<Transform3f> &b) {
+	if (a.size() != b.size()) {
+		return false;
+	}
+	for (size_t i = 0; i < a.size(); ++i) {
+		if (memcmp(&a[i], &b[i], sizeof(Transform3f)) != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool contains_origin(const StdVector<Transform3f> &transforms, const Transform3f &t) {
+	for (const Transform3f &other : transforms) {
+		if (memcmp(&other.origin, &t.origin, sizeof(Vector3f)) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+float noise_at_world(
+		const FastNoiseLite &noise,
+		const Transform3f &t,
+		const Vector3i grid_position,
+		const float block_size
+) {
+	const Vector3 world = to_vec3(t.origin) + Vector3(grid_position) * block_size;
+	return math::clamp(float(noise.get_noise_2d(world.x, world.z)), -1.f, 1.f);
+}
+
+// Checks, for one block of the plane, that the kept candidates are exactly those whose world-space noise value leaves
+// the shifted minimum below the plane
+void check_hard_limit_matches_world_noise(
+		const Vector3i grid_position,
+		const int lod_index,
+		const float block_size,
+		unsigned int &out_candidate_count,
+		unsigned int &out_kept_count
+) {
+	const Array plane = make_flat_plane();
+	Ref<FastNoiseLite> noise = make_noise();
+
+	// Candidate positions do not depend on the height filter
+	Ref<VoxelInstanceGenerator> all_generator = make_unfiltered_generator();
+	const StdVector<Transform3f> candidates = generate(**all_generator, plane, grid_position, lod_index, block_size);
+
+	Ref<VoxelInstanceGenerator> generator = make_generator(MIN_HEIGHT, 0.f);
+	set_height_noise(**generator, noise, NOISE_DISTANCE);
+	const StdVector<Transform3f> kept = generate(**generator, plane, grid_position, lod_index, block_size);
+
+	unsigned int checked = 0;
+	for (const Transform3f &t : candidates) {
+		const float n = noise_at_world(**noise, t, grid_position, block_size);
+		if (Math::abs(n - KEEP_NOISE_THRESHOLD) < 1e-3f) {
+			continue;
+		}
+		++checked;
+		ZN_TEST_ASSERT(contains_origin(kept, t) == (n < KEEP_NOISE_THRESHOLD));
+	}
+	ZN_TEST_ASSERT(checked > 200);
+	for (const Transform3f &t : kept) {
+		ZN_TEST_ASSERT(contains_origin(candidates, t));
+	}
+	out_candidate_count = candidates.size();
+	out_kept_count = kept.size();
+}
+
+} // namespace min_height_noise
+} // namespace
+
+// Requirements: WRLD-12
+void test_instance_generator_min_height_noise_default_is_inert() {
+	using namespace min_height_noise;
+
+	// The properties exist, and default to no noise
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(1.f, 2.f);
+		const Variant distance = generator->get(StringName("min_height_noise_distance"));
+		ZN_TEST_ASSERT(distance.get_type() == Variant::FLOAT);
+		ZN_TEST_ASSERT(float(distance) == 0.f);
+		const Variant noise = generator->get(StringName("min_height_noise"));
+		ZN_TEST_ASSERT(noise.get_type() == Variant::NIL || Ref<Resource>(noise).is_null());
+	}
+
+	const Array surface = make_wavy_surface();
+
+	Ref<VoxelInstanceGenerator> untouched = make_generator(1.f, 2.f);
+	const StdVector<Transform3f> reference = generate(**untouched, surface, Vector3i(1, 0, 2), 0, 16.f);
+	ZN_TEST_ASSERT(reference.size() > 100);
+
+	// Noise assigned but zero distance: identical, bit for bit
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(1.f, 2.f);
+		set_height_noise(**generator, make_noise(), 0.f);
+		ZN_TEST_ASSERT(same_set(reference, generate(**generator, surface, Vector3i(1, 0, 2), 0, 16.f)));
+	}
+	// Distance without noise: identical, bit for bit
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(1.f, 2.f);
+		set_height_noise(**generator, Ref<FastNoiseLite>(), 3.f);
+		ZN_TEST_ASSERT(same_set(reference, generate(**generator, surface, Vector3i(1, 0, 2), 0, 16.f)));
+	}
+	// Both set: the result differs, so the comparisons above are meaningful
+	{
+		Ref<VoxelInstanceGenerator> generator = make_generator(1.f, 2.f);
+		set_height_noise(**generator, make_noise(), 3.f);
+		ZN_TEST_ASSERT(!same_set(reference, generate(**generator, surface, Vector3i(1, 0, 2), 0, 16.f)));
+	}
+	// Without a minimum height there is no edge to move, even when a maximum height enables the height filter
+	{
+		Ref<VoxelInstanceGenerator> plain = make_unfiltered_generator();
+		plain->set_max_height(3.f);
+		Ref<VoxelInstanceGenerator> with_noise = make_unfiltered_generator();
+		with_noise->set_max_height(3.f);
+		set_height_noise(**with_noise, make_noise(), 3.f);
+		ZN_TEST_ASSERT(same_set(
+				generate(**plain, surface, Vector3i(1, 0, 2), 0, 16.f),
+				generate(**with_noise, surface, Vector3i(1, 0, 2), 0, 16.f)
+		));
+	}
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_min_height_noise_moves_the_limit() {
+	using namespace min_height_noise;
+
+	unsigned int candidate_count = 0;
+	unsigned int kept_count = 0;
+	check_hard_limit_matches_world_noise(Vector3i(2, 0, 3), 0, 16.f, candidate_count, kept_count);
+	// Neither everything nor nothing is kept: the limit really is patchy
+	ZN_TEST_ASSERT(kept_count > candidate_count / 20);
+	ZN_TEST_ASSERT(kept_count < candidate_count - candidate_count / 20);
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_min_height_noise_is_world_space_across_blocks_and_lod() {
+	using namespace min_height_noise;
+
+	// The same local mesh in two adjacent blocks: each follows the noise at its own world position
+	unsigned int candidate_count = 0;
+	unsigned int kept_count_a = 0;
+	unsigned int kept_count_b = 0;
+	check_hard_limit_matches_world_noise(Vector3i(0, 0, 0), 0, 16.f, candidate_count, kept_count_a);
+	check_hard_limit_matches_world_noise(Vector3i(1, 0, 0), 0, 16.f, candidate_count, kept_count_b);
+
+	{
+		const Array plane = make_flat_plane();
+		Ref<VoxelInstanceGenerator> generator = make_generator(MIN_HEIGHT, 0.f);
+		set_height_noise(**generator, make_noise(), NOISE_DISTANCE);
+		const StdVector<Transform3f> a = generate(**generator, plane, Vector3i(0, 0, 0), 0, 16.f);
+		const StdVector<Transform3f> b = generate(**generator, plane, Vector3i(1, 0, 0), 0, 16.f);
+		ZN_TEST_ASSERT(!same_set(a, b));
+	}
+
+	// A coarser LOD has a larger world-space block size, and the same rule applies
+	check_hard_limit_matches_world_noise(Vector3i(1, 0, 2), 1, 32.f, candidate_count, kept_count_a);
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_min_height_noise_is_deterministic() {
+	using namespace min_height_noise;
+
+	const Array surface = make_wavy_surface();
+	Ref<VoxelInstanceGenerator> generator = make_generator(1.f, 2.f);
+	set_height_noise(**generator, make_noise(), 3.f);
+
+	const StdVector<Transform3f> a = generate(**generator, surface, Vector3i(3, 0, -2), 0, 16.f);
+	const StdVector<Transform3f> b = generate(**generator, surface, Vector3i(3, 0, -2), 0, 16.f);
+	ZN_TEST_ASSERT(a.size() > 50);
+	ZN_TEST_ASSERT(same_set(a, b));
+
+	// A second generator with the same settings gives the same result
+	Ref<VoxelInstanceGenerator> other = make_generator(1.f, 2.f);
+	set_height_noise(**other, make_noise(), 3.f);
+	ZN_TEST_ASSERT(same_set(a, generate(**other, surface, Vector3i(3, 0, -2), 0, 16.f)));
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_min_height_noise_with_falloff() {
+	using namespace min_height_noise;
+
+	const float falloff = 4.f;
+	const Array plane = make_flat_plane();
+	const Vector3i grid_position(0, 0, 1);
+	Ref<FastNoiseLite> noise = make_noise();
+
+	Ref<VoxelInstanceGenerator> all_generator = make_unfiltered_generator();
+	const StdVector<Transform3f> candidates = generate(**all_generator, plane, grid_position, 0, 16.f);
+
+	Ref<VoxelInstanceGenerator> generator = make_generator(MIN_HEIGHT, falloff);
+	set_height_noise(**generator, noise, NOISE_DISTANCE);
+	const StdVector<Transform3f> kept = generate(**generator, plane, grid_position, 0, 16.f);
+
+	// The shifted minimum is `MIN_HEIGHT + NOISE_DISTANCE * n`, and density fades in over `falloff` above it
+	const float always_keep_threshold = (PLANE_HEIGHT - falloff - MIN_HEIGHT) / NOISE_DISTANCE;
+	unsigned int band_count = 0;
+	unsigned int band_kept_count = 0;
+	for (const Transform3f &t : candidates) {
+		const float n = noise_at_world(**noise, t, grid_position, 16.f);
+		if (Math::abs(n - KEEP_NOISE_THRESHOLD) < 1e-3f || Math::abs(n - always_keep_threshold) < 1e-3f) {
+			continue;
+		}
+		const bool is_kept = contains_origin(kept, t);
+		if (n > KEEP_NOISE_THRESHOLD) {
+			ZN_TEST_ASSERT(!is_kept);
+		} else if (n < always_keep_threshold) {
+			ZN_TEST_ASSERT(is_kept);
+		} else {
+			++band_count;
+			band_kept_count += is_kept ? 1 : 0;
+		}
+	}
+	// Inside the falloff band density is partial: some candidates are kept and some are not
+	ZN_TEST_ASSERT(band_count > 20);
+	ZN_TEST_ASSERT(band_kept_count > 0);
+	ZN_TEST_ASSERT(band_kept_count < band_count);
+}
+
+// Requirements: WRLD-12
+void test_instance_generator_min_height_noise_properties_round_trip() {
+	using namespace min_height_noise;
+
+	Ref<VoxelInstanceGenerator> generator = make_generator(1.f, 2.f);
+	Ref<FastNoiseLite> noise = make_noise();
+
+	generator->set(StringName("min_height_noise_distance"), -5.f);
+	ZN_TEST_ASSERT(float(generator->get(StringName("min_height_noise_distance"))) == 0.f);
+	generator->set(StringName("min_height_noise_distance"), 400.f);
+	ZN_TEST_ASSERT(float(generator->get(StringName("min_height_noise_distance"))) == 400.f);
+
+	set_height_noise(**generator, noise, 2.5f);
+	ZN_TEST_ASSERT(generator->get(StringName("min_height_noise")).get_type() == Variant::OBJECT);
+
+	// Resources are copied through their stored properties
+	Ref<VoxelInstanceGenerator> copy = generator->duplicate();
+	ZN_TEST_ASSERT(copy.is_valid());
+	ZN_TEST_ASSERT(float(copy->get(StringName("min_height_noise_distance"))) == 2.5f);
+	ZN_TEST_ASSERT(Ref<FastNoiseLite>(copy->get(StringName("min_height_noise"))).is_valid());
+
+	// Both properties are stored with the resource
+	List<PropertyInfo> properties;
+	generator->get_property_list(&properties);
+	bool found_noise = false;
+	bool found_distance = false;
+	for (const PropertyInfo &p : properties) {
+		if (p.name == "min_height_noise") {
+			found_noise = (p.usage & PROPERTY_USAGE_STORAGE) != 0;
+		} else if (p.name == "min_height_noise_distance") {
+			found_distance = (p.usage & PROPERTY_USAGE_STORAGE) != 0;
+		}
+	}
+	ZN_TEST_ASSERT(found_noise);
+	ZN_TEST_ASSERT(found_distance);
+
+#ifdef TOOLS_ENABLED
+	// The distance is hidden in the inspector while there is no noise to apply it to
+	{
+		Ref<VoxelInstanceGenerator> without_noise = make_generator(1.f, 2.f);
+		List<PropertyInfo> properties_without_noise;
+		without_noise->get_property_list(&properties_without_noise);
+		bool found = false;
+		for (const PropertyInfo &p : properties_without_noise) {
+			if (p.name == "min_height_noise_distance") {
+				found = true;
+				ZN_TEST_ASSERT((p.usage & PROPERTY_USAGE_EDITOR) == 0);
+			}
+		}
+		ZN_TEST_ASSERT(found);
+		for (const PropertyInfo &p : properties) {
+			if (p.name == "min_height_noise_distance") {
+				ZN_TEST_ASSERT((p.usage & PROPERTY_USAGE_EDITOR) != 0);
+			}
+		}
+	}
+#endif
+}
+
 } // namespace zylann::voxel::tests

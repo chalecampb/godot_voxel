@@ -131,6 +131,12 @@ public:
 	void set_max_height_falloff(float f);
 	float get_max_height_falloff() const;
 
+	void set_min_height_noise(Ref<Noise> noise);
+	Ref<Noise> get_min_height_noise() const;
+
+	void set_min_height_noise_distance(float p_distance);
+	float get_min_height_noise_distance() const;
+
 	void set_random_vertical_flip(bool flip);
 	bool get_random_vertical_flip() const;
 
@@ -194,6 +200,7 @@ public:
 
 private:
 	void _on_noise_changed();
+	void _on_min_height_noise_changed();
 	void _on_noise_graph_changed();
 
 	PackedInt32Array _b_get_voxel_material_filter_array() const;
@@ -213,6 +220,8 @@ private:
 	float _max_height = std::numeric_limits<float>::max();
 	float _min_height_falloff = 0.0f;
 	float _max_height_falloff = 0.0f;
+	Ref<Noise> _min_height_noise;
+	float _min_height_noise_distance = 0.f;
 
 	float _min_slope_degrees = 0.f;
 	float _max_slope_degrees = 180.f;
