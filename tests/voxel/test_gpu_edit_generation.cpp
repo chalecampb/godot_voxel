@@ -565,6 +565,22 @@ SdfComparison compare_generated_sdf(VoxelData &cpu, VoxelData &gpu, const Box3i 
 	return result;
 }
 
+// Counts voxels of `box` where `a` is more than `tolerance_steps` above `b`, in stored int16 steps.
+unsigned int count_steps_above(VoxelData &a, VoxelData &b, const Box3i box, const int tolerance_steps) {
+	unsigned int count = 0;
+	Vector3i pos;
+	for (pos.z = box.position.z; pos.z < box.position.z + box.size.z; ++pos.z) {
+		for (pos.y = box.position.y; pos.y < box.position.y + box.size.y; ++pos.y) {
+			for (pos.x = box.position.x; pos.x < box.position.x + box.size.x; ++pos.x) {
+				if (read_generated_sdf(a, pos).step > read_generated_sdf(b, pos).step + tolerance_steps) {
+					++count;
+				}
+			}
+		}
+	}
+	return count;
+}
+
 unsigned int count_sign_mismatches(VoxelData &a, VoxelData &b, const Box3i box) {
 	unsigned int count = 0;
 	Vector3i pos;
@@ -633,6 +649,19 @@ void test_gpu_edit_generation_mesh_modifier_matches_cpu() {
 		// The modifier must change the result, otherwise the comparison above proves nothing.
 		plain.pre_generate_box(box);
 		ZN_TEST_ASSERT_MSG(count_sign_mismatches(plain, cpu, box) > 0, c.name);
+
+		// A union with a negative-determinant (mirrored) modifier must never raise the SDF above the plain terrain,
+		// and the point inside the modifier's horizontal arm must be inside the surface on both paths.
+		if (c.op == VoxelModifierSdf::OP_ADD && c.transform.basis.determinant() < 0.f) {
+			ZN_TEST_ASSERT_MSG(count_steps_above(cpu, plain, box, 1) == 0, c.name);
+			ZN_TEST_ASSERT_MSG(count_steps_above(gpu, plain, box, 1) == 0, c.name);
+			const Vector3 inside_world = c.transform.xform(Vector3(2.5f, 0.5f, 1.f));
+			const Vector3i inside_voxel(
+					int(Math::floor(inside_world.x)), int(Math::floor(inside_world.y)), int(Math::floor(inside_world.z))
+			);
+			ZN_TEST_ASSERT_MSG(read_generated_sdf(cpu, inside_voxel).step < 0, c.name);
+			ZN_TEST_ASSERT_MSG(read_generated_sdf(gpu, inside_voxel).step < 0, c.name);
+		}
 	}
 
 	// Isolevel changed after the first GPU upload: the next GPU generation must use the new isolevel.
