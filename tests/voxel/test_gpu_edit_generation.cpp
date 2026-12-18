@@ -625,6 +625,7 @@ void test_gpu_edit_generation_mesh_modifier_matches_cpu() {
 		add_mesh_modifier(gpu, mesh_sdf, c.op, c.isolevel, c.transform);
 
 		const SdfComparison result = compare_generated_sdf(cpu, gpu, box);
+		::print_line("GPU parity case", c.name, "max step error", int(result.max_step_error), "compared", int(result.compared), "sign mismatches", int(result.sign_mismatches));
 		ZN_TEST_ASSERT_MSG(result.compared > 0, c.name);
 		ZN_TEST_ASSERT_MSG(result.max_step_error <= MESH_MODIFIER_SDF_TOLERANCE_STEPS, c.name);
 		ZN_TEST_ASSERT_MSG(result.sign_mismatches == 0, c.name);
