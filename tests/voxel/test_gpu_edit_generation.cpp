@@ -1,13 +1,18 @@
 #include "test_gpu_edit_generation.h"
 #include "../../constants/voxel_constants.h"
+#include "../../edition/voxel_mesh_sdf_gd.h"
 #include "../../engine/gpu/gpu_task_runner.h"
 #include "../../engine/voxel_engine.h"
 #include "../../generators/gpu_edit_block_generation.h"
 #include "../../generators/graph/voxel_generator_graph.h"
 #include "../../generators/voxel_generator.h"
+#include "../../modifiers/voxel_modifier_mesh.h"
+#include "../../modifiers/voxel_modifier_stack.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
 #include "../../util/containers/std_vector.h"
+#include "../../util/godot/classes/array_mesh.h"
+#include "../../util/godot/classes/mesh.h"
 #include "../../util/godot/classes/rendering_server.h"
 #include "../../util/testing/test_macros.h"
 
@@ -349,6 +354,273 @@ void test_gpu_edit_generation_cancel_does_not_wait_for_queue() {
 	ZN_TEST_ASSERT(wait_for([]() { return VoxelEngine::get_singleton().get_pending_gpu_tasks_count() == 0; }));
 }
 
+#if defined(VOXEL_ENABLE_MESH_SDF) && defined(VOXEL_ENABLE_MODIFIERS)
+
+namespace {
+
+// Maximum allowed difference between CPU and GPU SDF values, in world units. The GPU samples the baked SDF with
+// hardware trilinear filtering, whose fractional weights are stored with 8 bits. The error from that is below
+// (max neighbour difference of the baked grid) / 256, which is about 0.002 world units for this mesh at 32 cells and
+// a scale of 2. The bound is set above that, not loosened to pass.
+constexpr float MESH_MODIFIER_SDF_TOLERANCE = 0.01f;
+// Only voxels this close to the surface are compared, which is where the modifier shape matters.
+constexpr float MESH_MODIFIER_NEAR_SURFACE_BAND = 2.f;
+
+// Appends a triangle, flipping its winding when its normal does not point along `desired_normal`.
+void push_oriented_triangle(
+		PackedVector3Array &vertices,
+		PackedInt32Array &indices,
+		Vector3 a,
+		Vector3 b,
+		Vector3 c,
+		const Vector3 desired_normal
+) {
+	if ((b - a).cross(c - a).dot(desired_normal) < 0.f) {
+		const Vector3 tmp = b;
+		b = c;
+		c = tmp;
+	}
+	const int base = vertices.size();
+	vertices.push_back(a);
+	vertices.push_back(b);
+	vertices.push_back(c);
+	indices.push_back(base);
+	indices.push_back(base + 1);
+	indices.push_back(base + 2);
+}
+
+// Baked SDF of a closed L-shaped prism. The L lies in XY over x in [0, 4] and y in [0, 4], with the notch at
+// x > 1 and y > 1 removed, and extends over z in [0, 2]. It is offset from the origin, so it is not centred.
+Ref<VoxelMeshSDF> make_l_shape_mesh_sdf() {
+	const Vector2 poly[6] = { Vector2(0, 0), Vector2(4, 0), Vector2(4, 1), Vector2(1, 1), Vector2(1, 4), Vector2(0, 4) };
+	const float z_bottom = 0.f;
+	const float z_top = 2.f;
+
+	PackedVector3Array vertices;
+	PackedInt32Array indices;
+	// The polygon is counter-clockwise, so the outward normal of an edge is its right-hand side.
+	for (int k = 1; k < 5; ++k) {
+		push_oriented_triangle(
+				vertices,
+				indices,
+				Vector3(poly[0].x, poly[0].y, z_top),
+				Vector3(poly[k].x, poly[k].y, z_top),
+				Vector3(poly[k + 1].x, poly[k + 1].y, z_top),
+				Vector3(0, 0, 1)
+		);
+		push_oriented_triangle(
+				vertices,
+				indices,
+				Vector3(poly[0].x, poly[0].y, z_bottom),
+				Vector3(poly[k].x, poly[k].y, z_bottom),
+				Vector3(poly[k + 1].x, poly[k + 1].y, z_bottom),
+				Vector3(0, 0, -1)
+		);
+	}
+	for (int i = 0; i < 6; ++i) {
+		const Vector2 a = poly[i];
+		const Vector2 b = poly[(i + 1) % 6];
+		const Vector2 d = b - a;
+		const Vector3 outward(d.y, -d.x, 0.f);
+		const Vector3 a0(a.x, a.y, z_bottom);
+		const Vector3 b0(b.x, b.y, z_bottom);
+		const Vector3 a1(a.x, a.y, z_top);
+		const Vector3 b1(b.x, b.y, z_top);
+		push_oriented_triangle(vertices, indices, a0, b0, b1, outward);
+		push_oriented_triangle(vertices, indices, a0, b1, a1, outward);
+	}
+
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = vertices;
+	arrays[Mesh::ARRAY_INDEX] = indices;
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+
+	Ref<VoxelMeshSDF> mesh_sdf;
+	mesh_sdf.instantiate();
+	mesh_sdf->set_mesh(mesh);
+	mesh_sdf->set_cell_count(32);
+	mesh_sdf->bake();
+	ZN_TEST_ASSERT(mesh_sdf->is_baked());
+	return mesh_sdf;
+}
+
+// Translated, rotated and uniformly scaled, so the modifier overlaps the wavy-plane surface near the origin.
+Transform3D make_mesh_modifier_transform() {
+	return Transform3D(Basis(Vector3(0, 1, 0), 0.7f).scaled(Vector3(2, 2, 2)), Vector3(-6, -2, 4));
+}
+
+void setup_terrain(VoxelData &data, const Ref<VoxelGeneratorGraph> &generator, const bool gpu) {
+	data.set_bounds(Box3i(Vector3iUtil::create(-5000), Vector3iUtil::create(10000)));
+	data.set_streaming_enabled(false);
+	data.set_generator(generator);
+	data.set_gpu_edit_generation(gpu);
+}
+
+uint32_t add_mesh_modifier(
+		VoxelData &data,
+		const Ref<VoxelMeshSDF> &mesh_sdf,
+		const VoxelModifierSdf::Operation op,
+		const float isolevel
+) {
+	VoxelModifierStack &stack = data.get_modifiers();
+	const uint32_t id = stack.allocate_id();
+	VoxelModifierMesh *modifier = stack.add_modifier<VoxelModifierMesh>(id);
+	modifier->set_mesh_sdf(mesh_sdf);
+	modifier->set_operation(op);
+	modifier->set_isolevel(isolevel);
+	modifier->set_transform(make_mesh_modifier_transform());
+	return id;
+}
+
+// Generates `box` on the GPU path of `data`, and checks that the GPU path was used.
+void generate_on_gpu(VoxelData &data, const Box3i box) {
+	const uint64_t gpu_before = data.get_gpu_generated_edit_block_count();
+	data.pre_generate_box(box);
+	ZN_TEST_ASSERT(data.get_gpu_generated_edit_block_count() > gpu_before);
+}
+
+struct SdfComparison {
+	float max_error = 0.f;
+	unsigned int compared = 0;
+	// Voxels where the two SDFs disagree on the sign, which is what a modifier edit is visible through.
+	unsigned int sign_mismatches = 0;
+};
+
+// Compares the SDF of `box` between `cpu` (generated on the CPU) and `gpu` (generated on the GPU), voxel by voxel near
+// the surface. Both must already have their GPU/CPU generation settings as intended.
+SdfComparison compare_generated_sdf(VoxelData &cpu, VoxelData &gpu, const Box3i box) {
+	cpu.pre_generate_box(box);
+	generate_on_gpu(gpu, box);
+	ZN_TEST_ASSERT(cpu.get_gpu_generated_edit_block_count() == 0);
+
+	SdfComparison result;
+	Vector3i pos;
+	for (pos.z = box.position.z; pos.z < box.position.z + box.size.z; ++pos.z) {
+		for (pos.y = box.position.y; pos.y < box.position.y + box.size.y; ++pos.y) {
+			for (pos.x = box.position.x; pos.x < box.position.x + box.size.x; ++pos.x) {
+				const float cpu_sd = cpu.get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF);
+				const float gpu_sd = gpu.get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF);
+				if (Math::abs(cpu_sd) > MESH_MODIFIER_NEAR_SURFACE_BAND &&
+					Math::abs(gpu_sd) > MESH_MODIFIER_NEAR_SURFACE_BAND) {
+					continue;
+				}
+				++result.compared;
+				result.max_error = Math::max(result.max_error, Math::abs(cpu_sd - gpu_sd));
+				if ((cpu_sd < 0.f) != (gpu_sd < 0.f)) {
+					++result.sign_mismatches;
+				}
+			}
+		}
+	}
+	return result;
+}
+
+unsigned int count_sign_mismatches(VoxelData &a, VoxelData &b, const Box3i box) {
+	unsigned int count = 0;
+	Vector3i pos;
+	for (pos.z = box.position.z; pos.z < box.position.z + box.size.z; ++pos.z) {
+		for (pos.y = box.position.y; pos.y < box.position.y + box.size.y; ++pos.y) {
+			for (pos.x = box.position.x; pos.x < box.position.x + box.size.x; ++pos.x) {
+				const float sd_a = a.get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF);
+				const float sd_b = b.get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF);
+				if ((sd_a < 0.f) != (sd_b < 0.f)) {
+					++count;
+				}
+			}
+		}
+	}
+	return count;
+}
+
+} // namespace
+
+// Requirements: WRLD-11, WRLD-21, WRLD-08
+void test_gpu_edit_generation_mesh_modifier_matches_cpu() {
+	if (!has_rendering_device()) {
+		ZN_PRINT_WARNING("No RenderingDevice, GPU mesh modifier parity was not tested.");
+		return;
+	}
+	VoxelEngine::get_singleton().try_initialize_gpu_features();
+	Ref<VoxelGeneratorGraph> generator = make_wavy_plane_generator();
+	ZN_TEST_ASSERT(compile_block_shader(**generator));
+	ZN_TEST_ASSERT(wait_for([]() { return VoxelEngine::get_singleton().is_gpu_runner_usable(); }));
+	const Ref<VoxelMeshSDF> mesh_sdf = make_l_shape_mesh_sdf();
+
+	const Box3i box(Vector3i(-16, -16, -16), Vector3i(32, 32, 32));
+	const Box3i box_lower(Vector3i(-16, -16, -16), Vector3i(32, 32, 16));
+	const Box3i box_upper(Vector3i(-16, -16, 0), Vector3i(32, 32, 16));
+
+	// Each case uses fresh terrains so that blocks are generated by the path under test.
+	struct Case {
+		const char *name;
+		VoxelModifierSdf::Operation op;
+		float isolevel;
+	};
+	const Case cases[] = {
+		{ "add", VoxelModifierSdf::OP_ADD, 0.f },
+		{ "subtract", VoxelModifierSdf::OP_SUBTRACT, 0.f },
+		{ "add with isolevel", VoxelModifierSdf::OP_ADD, 0.75f },
+	};
+	for (const Case &c : cases) {
+		VoxelData cpu;
+		VoxelData gpu;
+		VoxelData plain;
+		setup_terrain(cpu, generator, false);
+		setup_terrain(gpu, generator, true);
+		setup_terrain(plain, generator, false);
+		add_mesh_modifier(cpu, mesh_sdf, c.op, c.isolevel);
+		add_mesh_modifier(gpu, mesh_sdf, c.op, c.isolevel);
+
+		const SdfComparison result = compare_generated_sdf(cpu, gpu, box);
+		ZN_TEST_ASSERT_MSG(result.compared > 0, c.name);
+		ZN_TEST_ASSERT_MSG(result.max_error <= MESH_MODIFIER_SDF_TOLERANCE, c.name);
+		ZN_TEST_ASSERT_MSG(result.sign_mismatches == 0, c.name);
+
+		// The modifier must change the result, otherwise the comparison above proves nothing.
+		plain.pre_generate_box(box);
+		ZN_TEST_ASSERT_MSG(count_sign_mismatches(plain, cpu, box) > 0, c.name);
+	}
+
+	// Isolevel changed after the first GPU upload: the next GPU generation must use the new isolevel.
+	{
+		VoxelData cpu;
+		VoxelData gpu;
+		setup_terrain(cpu, generator, false);
+		setup_terrain(gpu, generator, true);
+		const uint32_t id = add_mesh_modifier(gpu, mesh_sdf, VoxelModifierSdf::OP_ADD, 0.f);
+		generate_on_gpu(gpu, box_lower);
+		static_cast<VoxelModifierMesh *>(gpu.get_modifiers().get_modifier(id))->set_isolevel(0.75f);
+
+		add_mesh_modifier(cpu, mesh_sdf, VoxelModifierSdf::OP_ADD, 0.75f);
+		const SdfComparison result = compare_generated_sdf(cpu, gpu, box_upper);
+		ZN_TEST_ASSERT_MSG(result.compared > 0, "isolevel changed");
+		ZN_TEST_ASSERT_MSG(result.max_error <= MESH_MODIFIER_SDF_TOLERANCE, "isolevel changed");
+		ZN_TEST_ASSERT_MSG(result.sign_mismatches == 0, "isolevel changed");
+	}
+
+	// After remove_modifier, the GPU path must generate as if the modifier was never there.
+	{
+		VoxelData plain;
+		VoxelData gpu;
+		setup_terrain(plain, generator, false);
+		setup_terrain(gpu, generator, true);
+		const uint32_t id = add_mesh_modifier(gpu, mesh_sdf, VoxelModifierSdf::OP_ADD, 0.75f);
+		generate_on_gpu(gpu, box_lower);
+		gpu.get_modifiers().remove_modifier(id);
+
+		const SdfComparison result = compare_generated_sdf(plain, gpu, box_upper);
+		ZN_TEST_ASSERT_MSG(result.compared > 0, "remove_modifier");
+		ZN_TEST_ASSERT_MSG(result.max_error <= MESH_MODIFIER_SDF_TOLERANCE, "remove_modifier");
+		ZN_TEST_ASSERT_MSG(result.sign_mismatches == 0, "remove_modifier");
+	}
+}
+
+#endif // VOXEL_ENABLE_MESH_SDF && VOXEL_ENABLE_MODIFIERS
+
 #endif // VOXEL_ENABLE_GPU
+
 
 } // namespace zylann::voxel::tests
