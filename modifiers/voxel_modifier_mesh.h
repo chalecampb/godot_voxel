@@ -1,4 +1,4 @@
-#ifndef VOXEL_MODIFIER_MESH_H
+﻿#ifndef VOXEL_MODIFIER_MESH_H
 #define VOXEL_MODIFIER_MESH_H
 
 #include "../edition/voxel_mesh_sdf_gd.h"
@@ -28,7 +28,7 @@ private:
 	// Originally I wanted to keep the core of modifiers separate from Godot stuff, but in order to also support
 	// GPU resources, putting this here was easier.
 	Ref<VoxelMeshSDF> _mesh_sdf;
-	float _isolevel;
+	float _isolevel = 0.f;
 };
 
 } // namespace zylann::voxel
