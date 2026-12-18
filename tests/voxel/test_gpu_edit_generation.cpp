@@ -1,4 +1,4 @@
-﻿#include "test_gpu_edit_generation.h"
+#include "test_gpu_edit_generation.h"
 #include "../../constants/voxel_constants.h"
 #include "../../edition/voxel_mesh_sdf_gd.h"
 #include "../../engine/gpu/gpu_task_runner.h"
@@ -358,11 +358,11 @@ void test_gpu_edit_generation_cancel_does_not_wait_for_queue() {
 
 namespace {
 
-// Maximum allowed difference between CPU and GPU SDF values, in world units. The GPU samples the baked SDF with
-// hardware trilinear filtering, whose fractional weights are stored with 8 bits. The error from that is below
-// (max neighbour difference of the baked grid) / 256, which is about 0.002 world units for this mesh at 32 cells and
-// a scale of 2. The bound is set above that, not loosened to pass.
-constexpr float MESH_MODIFIER_SDF_TOLERANCE = 0.01f;
+// Largest allowed difference between the CPU and GPU stored SDF values, in int16 steps. The SDF channel is 16-bit with
+// QUANTIZED_SDF_16_BITS_SCALE 0.002, so one step is 500 / 32767 world units (about 0.01526). Both paths compute the SDF
+// from the same baked grid and each result is truncated to int16 on store, so the stored values may differ by one step
+// where a float value lies near a step boundary. A difference of two steps or more is a defect, not rounding.
+constexpr int MESH_MODIFIER_SDF_TOLERANCE_STEPS = 1;
 // Only voxels this close to the surface are compared, which is where the modifier shape matters.
 constexpr float MESH_MODIFIER_NEAR_SURFACE_BAND = 2.f;
 
@@ -488,19 +488,33 @@ int floor_div(const int a, const int b) {
 
 // Reads the SDF of a voxel from the block that holds it. `VoxelData::get_voxel_f` would return the far default for
 // blocks stored without voxel data, so the blocks are fetched directly.
-float read_generated_sdf(VoxelData &data, const Vector3i pos) {
+struct GeneratedSdf {
+	// The stored int16 value, in steps of the 16-bit SDF encoding.
+	int step = 0;
+	// The same value decoded to world units.
+	float value = 0.f;
+};
+
+GeneratedSdf read_generated_sdf(VoxelData &data, const Vector3i pos) {
 	const int block_size = int(data.get_block_size());
 	const Vector3i block_pos(floor_div(pos.x, block_size), floor_div(pos.y, block_size), floor_div(pos.z, block_size));
 	const Vector3i local = pos - block_pos * block_size;
 	std::shared_ptr<VoxelBuffer> block[1];
 	data.get_blocks_with_voxel_data(Box3i(block_pos, Vector3i(1, 1, 1)), 0, Span<std::shared_ptr<VoxelBuffer>>(block, 1));
 	ZN_TEST_ASSERT(block[0] != nullptr);
-	return block[0]->get_voxel_f(local.x, local.y, local.z, VoxelBuffer::CHANNEL_SDF);
+	ZN_TEST_ASSERT(block[0]->get_channel_depth(VoxelBuffer::CHANNEL_SDF) == VoxelBuffer::DEPTH_16_BIT);
+	GeneratedSdf sdf;
+	sdf.step = int16_t(uint16_t(block[0]->get_voxel(local.x, local.y, local.z, VoxelBuffer::CHANNEL_SDF)));
+	sdf.value = block[0]->get_voxel_f(local.x, local.y, local.z, VoxelBuffer::CHANNEL_SDF);
+	return sdf;
 }
 
-struct SdfComparison {	float max_error = 0.f;
+struct SdfComparison {
+	// Largest difference between the stored int16 values of compared voxels, in steps.
+	int max_step_error = 0;
 	unsigned int compared = 0;
-	// Voxels where the two SDFs disagree on the sign, which is what a modifier edit is visible through.
+	// Voxels where the stored values disagree on sign and at least one is more than one step from zero. A disagreement
+	// with both values within one step of zero is rounding at the surface and is not counted.
 	unsigned int sign_mismatches = 0;
 };
 
@@ -516,18 +530,20 @@ SdfComparison compare_generated_sdf(VoxelData &cpu, VoxelData &gpu, const Box3i 
 	for (pos.z = box.position.z; pos.z < box.position.z + box.size.z; ++pos.z) {
 		for (pos.y = box.position.y; pos.y < box.position.y + box.size.y; ++pos.y) {
 			for (pos.x = box.position.x; pos.x < box.position.x + box.size.x; ++pos.x) {
-				const float cpu_sd = read_generated_sdf(cpu, pos);
-				const float gpu_sd = read_generated_sdf(gpu, pos);
-				if (Math::abs(cpu_sd) > MESH_MODIFIER_NEAR_SURFACE_BAND &&
-					Math::abs(gpu_sd) > MESH_MODIFIER_NEAR_SURFACE_BAND) {
+				const GeneratedSdf cpu_sd = read_generated_sdf(cpu, pos);
+				const GeneratedSdf gpu_sd = read_generated_sdf(gpu, pos);
+				if (Math::abs(cpu_sd.value) > MESH_MODIFIER_NEAR_SURFACE_BAND &&
+						Math::abs(gpu_sd.value) > MESH_MODIFIER_NEAR_SURFACE_BAND) {
 					continue;
 				}
 				++result.compared;
-				const float error = Math::abs(cpu_sd - gpu_sd);
-				if (error > result.max_error) {
-					result.max_error = error;
+				const int error = cpu_sd.step > gpu_sd.step ? cpu_sd.step - gpu_sd.step : gpu_sd.step - cpu_sd.step;
+				if (error > result.max_step_error) {
+					result.max_step_error = error;
 				}
-				if ((cpu_sd < 0.f) != (gpu_sd < 0.f)) {
+				const bool sign_differs = (cpu_sd.step < 0) != (gpu_sd.step < 0);
+				const bool beyond_one_step = cpu_sd.step > 1 || cpu_sd.step < -1 || gpu_sd.step > 1 || gpu_sd.step < -1;
+				if (sign_differs && beyond_one_step) {
 					++result.sign_mismatches;
 				}
 			}
@@ -542,8 +558,8 @@ unsigned int count_sign_mismatches(VoxelData &a, VoxelData &b, const Box3i box) 
 	for (pos.z = box.position.z; pos.z < box.position.z + box.size.z; ++pos.z) {
 		for (pos.y = box.position.y; pos.y < box.position.y + box.size.y; ++pos.y) {
 			for (pos.x = box.position.x; pos.x < box.position.x + box.size.x; ++pos.x) {
-				const float sd_a = read_generated_sdf(a, pos);
-				const float sd_b = read_generated_sdf(b, pos);
+				const float sd_a = read_generated_sdf(a, pos).value;
+				const float sd_b = read_generated_sdf(b, pos).value;
 				if ((sd_a < 0.f) != (sd_b < 0.f)) {
 					++count;
 				}
@@ -594,7 +610,7 @@ void test_gpu_edit_generation_mesh_modifier_matches_cpu() {
 
 		const SdfComparison result = compare_generated_sdf(cpu, gpu, box);
 		ZN_TEST_ASSERT_MSG(result.compared > 0, c.name);
-		ZN_TEST_ASSERT_MSG(result.max_error <= MESH_MODIFIER_SDF_TOLERANCE, c.name);
+		ZN_TEST_ASSERT_MSG(result.max_step_error <= MESH_MODIFIER_SDF_TOLERANCE_STEPS, c.name);
 		ZN_TEST_ASSERT_MSG(result.sign_mismatches == 0, c.name);
 
 		// The modifier must change the result, otherwise the comparison above proves nothing.
@@ -615,7 +631,7 @@ void test_gpu_edit_generation_mesh_modifier_matches_cpu() {
 		add_mesh_modifier(cpu, mesh_sdf, VoxelModifierSdf::OP_ADD, 0.75f);
 		const SdfComparison result = compare_generated_sdf(cpu, gpu, box_upper);
 		ZN_TEST_ASSERT_MSG(result.compared > 0, "isolevel changed");
-		ZN_TEST_ASSERT_MSG(result.max_error <= MESH_MODIFIER_SDF_TOLERANCE, "isolevel changed");
+		ZN_TEST_ASSERT_MSG(result.max_step_error <= MESH_MODIFIER_SDF_TOLERANCE_STEPS, "isolevel changed");
 		ZN_TEST_ASSERT_MSG(result.sign_mismatches == 0, "isolevel changed");
 	}
 
@@ -631,11 +647,10 @@ void test_gpu_edit_generation_mesh_modifier_matches_cpu() {
 
 		const SdfComparison result = compare_generated_sdf(plain, gpu, box_upper);
 		ZN_TEST_ASSERT_MSG(result.compared > 0, "remove_modifier");
-		ZN_TEST_ASSERT_MSG(result.max_error <= MESH_MODIFIER_SDF_TOLERANCE, "remove_modifier");
+		ZN_TEST_ASSERT_MSG(result.max_step_error <= MESH_MODIFIER_SDF_TOLERANCE_STEPS, "remove_modifier");
 		ZN_TEST_ASSERT_MSG(result.sign_mismatches == 0, "remove_modifier");
 	}
 }
-
 #endif // VOXEL_ENABLE_MESH_SDF && VOXEL_ENABLE_MODIFIERS
 
 #endif // VOXEL_ENABLE_GPU
