@@ -1,4 +1,4 @@
-#ifndef VOXEL_EDITION_FUNCS_H
+﻿#ifndef VOXEL_EDITION_FUNCS_H
 #define VOXEL_EDITION_FUNCS_H
 
 #include "../storage/funcs.h"
@@ -19,14 +19,23 @@ ZN_GODOT_FORWARD_DECLARE(class RandomPCG);
 
 namespace zylann::voxel {
 
+// Splits one coordinate of `interpolate_trilinear` into the index of the lower sample and the fraction towards the next.
+inline float clamp_axis_sample(const float coord, const int count, int &out_index) {
+	const float p = math::clamp(coord - 0.5f, 0.f, float(count - 1));
+	out_index = math::min(int(math::floor(p)), math::max(count - 2, 0));
+	return p - float(out_index);
+}
+
 // Interpolates values from a 3D grid at a given position, using trilinear interpolation.
 // If the position is outside the grid, values are clamped.
 inline float interpolate_trilinear(Span<const float> grid, const Vector3i res, const Vector3f pos) {
-	const Vector3f pfi = math::floor(pos - Vector3f(0.5f));
-	// TODO Clamp pf too somehow?
-	const Vector3f pf = pos - pfi;
-	const Vector3i max_pos = math::max(res - Vector3i(2, 2, 2), Vector3i());
-	const Vector3i pi = math::clamp(Vector3i(pfi.x, pfi.y, pfi.z), Vector3i(), max_pos);
+	// Samples are at cell centres: sample i sits at coordinate i + 0.5. Positions outside the outermost samples are
+	// clamped to them, which is the same as clamp-to-edge sampling of the texture on the GPU.
+	Vector3i pi;
+	Vector3f pf;
+	pf.x = clamp_axis_sample(pos.x, res.x, pi.x);
+	pf.y = clamp_axis_sample(pos.y, res.y, pi.y);
+	pf.z = clamp_axis_sample(pos.z, res.z, pi.z);
 
 	const unsigned int n010 = 1;
 	const unsigned int n100 = res.y;
