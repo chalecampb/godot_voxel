@@ -669,7 +669,6 @@ void test_gpu_edit_generation_mesh_modifier_matches_cpu() {
 	}
 }
 #endif // VOXEL_ENABLE_MESH_SDF && VOXEL_ENABLE_MODIFIERS
-
 #endif // VOXEL_ENABLE_GPU
 
 } // namespace zylann::voxel::tests
