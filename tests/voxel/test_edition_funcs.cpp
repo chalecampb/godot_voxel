@@ -2,6 +2,8 @@
 #include "../../edition/funcs.h"
 #include "../../edition/voxel_tool_terrain.h"
 #include "../../generators/graph/voxel_generator_graph.h"
+#include "../../modifiers/voxel_modifier_sphere.h"
+#include "../../modifiers/voxel_modifier_stack.h"
 #include "../../meshers/blocky/voxel_blocky_library.h"
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_blocky_model_mesh.h"
@@ -397,6 +399,79 @@ void test_sdf_buffer_shape_samples_at_cell_centres() {
 				const Vector3f centre(x + 0.5f, y + 0.5f, z + 0.5f);
 				const float expected = value_of(x, y, z);
 				ZN_TEST_ASSERT(Math::abs(shape(centre) - expected) < 1e-4f);
+			}
+		}
+	}
+}
+
+namespace {
+
+// Deep solid terrain with non-integer slopes, so every voxel has a different value. Deep solid means a subtractive
+// sphere changes every voxel of its AABB, including voxels that a clipped box would miss.
+float fractional_face_plain_sdf(const Vector3 p) {
+	return 0.31f * p.x - 0.23f * p.y + 0.17f * p.z - 30.3f;
+}
+
+// Stored int16 SDF step of a voxel of a 16-bit SDF channel.
+int fractional_face_stored_step(const VoxelBuffer &voxels, const int x, const int y, const int z) {
+	return int16_t(uint16_t(voxels.get_voxel(x, y, z, VoxelBuffer::CHANNEL_SDF)));
+}
+
+constexpr int FRACTIONAL_FACE_BLOCK_SIZE = 16;
+
+} // namespace
+
+// The sphere's AABB is 1.25 radii around its centre: with centre 8.35 and radius 2.2 it runs from 5.6 to 11.1. The
+// fractional parts add up to more than one on each axis, so the high-face voxel 11 is outside a box that is clipped
+// from ceil(size) instead of ceil(max).
+// Requirements: WRLD-11, WRLD-21
+void test_modifier_stack_applies_to_fractional_high_face() {
+	VoxelModifierStack stack;
+	VoxelModifierSphere *sphere = stack.add_modifier<VoxelModifierSphere>(stack.allocate_id());
+	sphere->set_operation(VoxelModifierSdf::OP_SUBTRACT);
+	sphere->set_radius(2.2f);
+	Transform3D transform;
+	transform.origin = Vector3(8.35, 8.35, 8.35);
+	sphere->set_transform(transform);
+	const AABB aabb(Vector3(), Vector3(FRACTIONAL_FACE_BLOCK_SIZE, FRACTIONAL_FACE_BLOCK_SIZE, FRACTIONAL_FACE_BLOCK_SIZE));
+
+	// The blocks are 16-bit like generated blocks, so the expected values are quantized the same way.
+	VoxelBuffer generated(VoxelBuffer::ALLOCATOR_DEFAULT);
+	generated.create(FRACTIONAL_FACE_BLOCK_SIZE, FRACTIONAL_FACE_BLOCK_SIZE, FRACTIONAL_FACE_BLOCK_SIZE);
+	generated.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_16_BIT);
+	VoxelBuffer expected(VoxelBuffer::ALLOCATOR_DEFAULT);
+	expected.create(FRACTIONAL_FACE_BLOCK_SIZE, FRACTIONAL_FACE_BLOCK_SIZE, FRACTIONAL_FACE_BLOCK_SIZE);
+	expected.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_16_BIT);
+
+	unsigned int changed = 0;
+	for (int z = 0; z < FRACTIONAL_FACE_BLOCK_SIZE; ++z) {
+		for (int y = 0; y < FRACTIONAL_FACE_BLOCK_SIZE; ++y) {
+			for (int x = 0; x < FRACTIONAL_FACE_BLOCK_SIZE; ++x) {
+				// Voxel (x, y, z) is sampled at its integer corner, as the block generation path does with `aabb`.
+				const float plain = fractional_face_plain_sdf(Vector3(x, y, z));
+				generated.set_voxel_f(plain, x, y, z, VoxelBuffer::CHANNEL_SDF);
+				float sdf = plain;
+				stack.apply(sdf, Vector3f(float(x), float(y), float(z)));
+				expected.set_voxel_f(sdf, x, y, z, VoxelBuffer::CHANNEL_SDF);
+				if (sdf != plain) {
+					++changed;
+				}
+			}
+		}
+	}
+	// The modifier must change voxels, otherwise the comparison below proves nothing.
+	ZN_TEST_ASSERT(changed > 0);
+
+	stack.apply(generated, aabb);
+
+	// Every voxel of the block must match the plain value passed through the stack, within one int16 step.
+	for (int z = 0; z < FRACTIONAL_FACE_BLOCK_SIZE; ++z) {
+		for (int y = 0; y < FRACTIONAL_FACE_BLOCK_SIZE; ++y) {
+			for (int x = 0; x < FRACTIONAL_FACE_BLOCK_SIZE; ++x) {
+				const int error = Math::abs(
+						fractional_face_stored_step(generated, x, y, z) - fractional_face_stored_step(expected, x, y, z)
+				);
+				ZN_TEST_ASSERT_MSG(error <= 1, "fractional high face");
 			}
 		}
 	}

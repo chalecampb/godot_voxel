@@ -161,6 +161,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);
 	VOXEL_TEST(test_sdf_buffer_shape_samples_at_cell_centres);
+	VOXEL_TEST(test_modifier_stack_applies_to_fractional_high_face);
 	VOXEL_TEST(test_fnl_range);
 	VOXEL_TEST(test_voxel_buffer_set_channel_bytes);
 	VOXEL_TEST(test_voxel_buffer_get_channel_bytes);

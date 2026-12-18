@@ -8,6 +8,7 @@ void test_box_blur();
 void test_discord_soakil_copypaste();
 void test_sdf_hemisphere();
 void test_sdf_buffer_shape_samples_at_cell_centres();
+void test_modifier_stack_applies_to_fractional_high_face();
 
 } // namespace zylann::voxel::tests
 
