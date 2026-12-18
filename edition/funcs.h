@@ -1,4 +1,4 @@
-﻿#ifndef VOXEL_EDITION_FUNCS_H
+#ifndef VOXEL_EDITION_FUNCS_H
 #define VOXEL_EDITION_FUNCS_H
 
 #include "../storage/funcs.h"
@@ -22,7 +22,7 @@ namespace zylann::voxel {
 // Splits one coordinate of `interpolate_trilinear` into the index of the lower sample and the fraction towards the next.
 inline float clamp_axis_sample(const float coord, const int count, int &out_index) {
 	const float p = math::clamp(coord - 0.5f, 0.f, float(count - 1));
-	out_index = math::min(int(math::floor(p)), math::max(count - 2, 0));
+	out_index = math::max(math::min(int(math::floor(p)), math::max(count - 2, 0)), 0);
 	return p - float(out_index);
 }
 

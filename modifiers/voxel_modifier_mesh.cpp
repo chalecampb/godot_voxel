@@ -1,4 +1,4 @@
-﻿#include "voxel_modifier_mesh.h"
+#include "voxel_modifier_mesh.h"
 #include "../edition/funcs.h"
 #include "../constants/voxel_constants.h"
 #include "../engine/voxel_engine.h"
@@ -62,7 +62,7 @@ void VoxelModifierMesh::apply(VoxelModifierContext ctx) const {
 	shape.buffer = buffer_sdf;
 	shape.buffer_size = buffer.get_size();
 	shape.isolevel = _isolevel;
-	shape.sdf_scale = math::get_largest_coord(model_to_world.get_basis().get_scale());
+	shape.sdf_scale = math::get_largest_coord(model_to_world.get_basis().get_scale().abs());
 	shape.world_to_buffer = buffer_to_world.affine_inverse();
 
 	switch (get_operation()) {
@@ -120,7 +120,7 @@ void VoxelModifierMesh::get_shader_data(ShaderData &out_shader_data) {
 		const Vector3f max_pos = _mesh_sdf->get_aabb_max_pos();
 
 		// The shader multiplies get_sd() by the modifier scale, so the values it works with are divided by it here.
-		const float sd_scale = math::get_largest_coord(get_transform().get_basis().get_scale());
+		const float sd_scale = math::get_largest_coord(get_transform().get_basis().get_scale().abs());
 		MeshParams mesh_params;
 		// The shader uses a sampler3D so coordinates are normalized, and it adds the translation before scaling.
 		mesh_params.model_to_buffer_scale = Vector3f(1.f) / (max_pos - min_pos);
