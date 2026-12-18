@@ -508,7 +508,10 @@ SdfComparison compare_generated_sdf(VoxelData &cpu, VoxelData &gpu, const Box3i 
 					continue;
 				}
 				++result.compared;
-				result.max_error = Math::max(result.max_error, Math::abs(cpu_sd - gpu_sd));
+				const float error = Math::abs(cpu_sd - gpu_sd);
+				if (error > result.max_error) {
+					result.max_error = error;
+				}
 				if ((cpu_sd < 0.f) != (gpu_sd < 0.f)) {
 					++result.sign_mismatches;
 				}
