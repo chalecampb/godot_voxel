@@ -1,4 +1,4 @@
-#include "test_gpu_edit_generation.h"
+﻿#include "test_gpu_edit_generation.h"
 #include "../../constants/voxel_constants.h"
 #include "../../edition/voxel_mesh_sdf_gd.h"
 #include "../../engine/gpu/gpu_task_runner.h"
@@ -482,8 +482,23 @@ void generate_on_gpu(VoxelData &data, const Box3i box) {
 	ZN_TEST_ASSERT(data.get_gpu_generated_edit_block_count() > gpu_before);
 }
 
-struct SdfComparison {
-	float max_error = 0.f;
+int floor_div(const int a, const int b) {
+	return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
+
+// Reads the SDF of a voxel from the block that holds it. `VoxelData::get_voxel_f` would return the far default for
+// blocks stored without voxel data, so the blocks are fetched directly.
+float read_generated_sdf(VoxelData &data, const Vector3i pos) {
+	const int block_size = int(data.get_block_size());
+	const Vector3i block_pos(floor_div(pos.x, block_size), floor_div(pos.y, block_size), floor_div(pos.z, block_size));
+	const Vector3i local = pos - block_pos * block_size;
+	std::shared_ptr<VoxelBuffer> block[1];
+	data.get_blocks_with_voxel_data(Box3i(block_pos, Vector3i(1, 1, 1)), 0, Span<std::shared_ptr<VoxelBuffer>>(block, 1));
+	ZN_TEST_ASSERT(block[0] != nullptr);
+	return block[0]->get_voxel_f(local.x, local.y, local.z, VoxelBuffer::CHANNEL_SDF);
+}
+
+struct SdfComparison {	float max_error = 0.f;
 	unsigned int compared = 0;
 	// Voxels where the two SDFs disagree on the sign, which is what a modifier edit is visible through.
 	unsigned int sign_mismatches = 0;
@@ -501,8 +516,8 @@ SdfComparison compare_generated_sdf(VoxelData &cpu, VoxelData &gpu, const Box3i 
 	for (pos.z = box.position.z; pos.z < box.position.z + box.size.z; ++pos.z) {
 		for (pos.y = box.position.y; pos.y < box.position.y + box.size.y; ++pos.y) {
 			for (pos.x = box.position.x; pos.x < box.position.x + box.size.x; ++pos.x) {
-				const float cpu_sd = cpu.get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF);
-				const float gpu_sd = gpu.get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF);
+				const float cpu_sd = read_generated_sdf(cpu, pos);
+				const float gpu_sd = read_generated_sdf(gpu, pos);
 				if (Math::abs(cpu_sd) > MESH_MODIFIER_NEAR_SURFACE_BAND &&
 					Math::abs(gpu_sd) > MESH_MODIFIER_NEAR_SURFACE_BAND) {
 					continue;
@@ -527,8 +542,8 @@ unsigned int count_sign_mismatches(VoxelData &a, VoxelData &b, const Box3i box) 
 	for (pos.z = box.position.z; pos.z < box.position.z + box.size.z; ++pos.z) {
 		for (pos.y = box.position.y; pos.y < box.position.y + box.size.y; ++pos.y) {
 			for (pos.x = box.position.x; pos.x < box.position.x + box.size.x; ++pos.x) {
-				const float sd_a = a.get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF);
-				const float sd_b = b.get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF);
+				const float sd_a = read_generated_sdf(a, pos);
+				const float sd_b = read_generated_sdf(b, pos);
 				if ((sd_a < 0.f) != (sd_b < 0.f)) {
 					++count;
 				}
