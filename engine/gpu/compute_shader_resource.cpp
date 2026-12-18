@@ -1,4 +1,4 @@
-﻿#include "compute_shader_resource.h"
+#include "compute_shader_resource.h"
 #include "../../util/dstack.h"
 #include "../../util/godot/classes/curve.h"
 #include "../../util/godot/classes/image.h"

@@ -1,4 +1,4 @@
-﻿#ifndef VOXEL_MODIFIER_MESH_H
+#ifndef VOXEL_MODIFIER_MESH_H
 #define VOXEL_MODIFIER_MESH_H
 
 #include "../edition/voxel_mesh_sdf_gd.h"
