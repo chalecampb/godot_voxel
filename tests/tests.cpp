@@ -87,6 +87,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_gpu_edit_generation_matches_cpu_at_lod_0_1_2);
 	VOXEL_TEST(test_gpu_runner_drops_cancelled_tasks);
 	VOXEL_TEST(test_gpu_edit_generation_cancel_does_not_wait_for_queue);
+#if defined(VOXEL_ENABLE_MESH_SDF) && defined(VOXEL_ENABLE_MODIFIERS)
+	VOXEL_TEST(test_gpu_edit_generation_mesh_modifier_matches_cpu);
+#endif
 #endif
 	VOXEL_TEST(test_voxel_data_lod_cascade_recascades_after_parent_unloaded);
 	VOXEL_TEST(test_voxel_data_lod_cascade_resumes_into_parent_without_voxels);
@@ -204,6 +207,7 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_modifier_applies_over_uniform_block);
 	VOXEL_TEST(test_modifier_uniform_block_shortcut_kept_without_modifier);
 	VOXEL_TEST(test_modifier_invalidation_box_contains_fractional_aabb);
+	VOXEL_TEST(test_modifier_stack_applies_to_fractional_high_face);
 #endif
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #ifdef VOXEL_ENABLE_GPU
@@ -227,6 +231,7 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_voxel_stream_sqlite_transaction_recovery);
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);
+	VOXEL_TEST(test_sdf_buffer_shape_samples_at_cell_centres);
 	VOXEL_TEST(test_fnl_range);
 	VOXEL_TEST(test_voxel_buffer_set_channel_bytes);
 	VOXEL_TEST(test_voxel_buffer_get_channel_bytes);
