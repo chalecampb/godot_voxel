@@ -111,14 +111,23 @@ public:
 		values.resize(keys.size());
 		fetch_nodes(Span<const uint64_t>(keys.data(), keys.size()), Span<float>(values.data(), values.size()), eval);
 
+		// A non-finite node would poison min/max or make the widened bounds invalid, so the caller must analyse instead
 		float min_v = values[0];
 		float max_v = values[0];
 		for (float v : values) {
+			if (!std::isfinite(v)) {
+				return false;
+			}
 			min_v = std::min(min_v, v);
 			max_v = std::max(max_v, v);
 		}
 		const float eps = 1e-6f * std::max(std::abs(min_v), std::abs(max_v)) + 1e-6f;
-		out = math::Interval(min_v - eps, max_v + eps);
+		const float lo = min_v - eps;
+		const float hi = max_v + eps;
+		if (!std::isfinite(lo) || !std::isfinite(hi)) {
+			return false;
+		}
+		out = math::Interval(lo, hi);
 		return true;
 	}
 

@@ -87,6 +87,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_cached_2d_field_eviction_bounded_and_correct);
 	VOXEL_TEST(test_cached_2d_field_threads);
 	VOXEL_TEST(test_cached_2d_field_node_range);
+	VOXEL_TEST(test_cached_2d_field_node_range_rejects_non_finite_nodes);
 	VOXEL_TEST(test_cached_2d_field_non_finite_inputs);
 	VOXEL_TEST(test_cached_2d_node_exact_at_lattice_points);
 	VOXEL_TEST(test_cached_2d_node_interpolates_between_nodes);
