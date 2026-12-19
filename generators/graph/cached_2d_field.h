@@ -41,20 +41,19 @@ public:
 		thread_local StdVector<uint64_t> keys;
 		thread_local StdVector<float> values;
 
-		// Collect the nodes interpolation needs. Consecutive duplicates are skipped, which removes most of them
-		// for samples swept in order, so the sort below works on far fewer keys.
+		// Collect every node that interpolation needs, then sort and remove duplicates
 		keys.clear();
 		for (size_t j = 0; j < x.size(); ++j) {
 			const Axis ax = make_axis(x[j]);
 			const Axis az = make_axis(z[j]);
-			push_unique_back(keys, make_node_key(ax.index, az.index));
+			keys.push_back(make_node_key(ax.index, az.index));
 			if (ax.weight > 0.f) {
-				push_unique_back(keys, make_node_key(ax.index + 1, az.index));
+				keys.push_back(make_node_key(ax.index + 1, az.index));
 			}
 			if (az.weight > 0.f) {
-				push_unique_back(keys, make_node_key(ax.index, az.index + 1));
+				keys.push_back(make_node_key(ax.index, az.index + 1));
 				if (ax.weight > 0.f) {
-					push_unique_back(keys, make_node_key(ax.index + 1, az.index + 1));
+					keys.push_back(make_node_key(ax.index + 1, az.index + 1));
 				}
 			}
 		}
@@ -64,21 +63,19 @@ public:
 		values.resize(keys.size());
 		fetch_nodes(Span<const uint64_t>(keys.data(), keys.size()), Span<float>(values.data(), values.size()), eval);
 
-		// Consecutive samples usually read nodes next to the previous lookup, so the cursor starts from its last hit
-		NodeCursor cursor{ keys.data(), keys.size(), 0 };
 		for (size_t j = 0; j < x.size(); ++j) {
 			const Axis ax = make_axis(x[j]);
 			const Axis az = make_axis(z[j]);
-			const float a_lo = cursor.value(values, ax.index, az.index);
+			const float a_lo = node_value(keys, values, ax.index, az.index);
 			float a = a_lo;
 			if (ax.weight > 0.f) {
-				a = lerp(a_lo, cursor.value(values, ax.index + 1, az.index), ax.weight);
+				a = lerp(a_lo, node_value(keys, values, ax.index + 1, az.index), ax.weight);
 			}
 			float v = a;
 			if (az.weight > 0.f) {
-				float b = cursor.value(values, ax.index, az.index + 1);
+				float b = node_value(keys, values, ax.index, az.index + 1);
 				if (ax.weight > 0.f) {
-					b = lerp(b, cursor.value(values, ax.index + 1, az.index + 1), ax.weight);
+					b = lerp(b, node_value(keys, values, ax.index + 1, az.index + 1), ax.weight);
 				}
 				v = lerp(a, b, az.weight);
 			}
@@ -181,34 +178,6 @@ private:
 		mutable Mutex mutex;
 		StdUnorderedMap<uint64_t, Tile> tiles;
 		uint64_t tick = 0;
-	};
-
-	static void push_unique_back(StdVector<uint64_t> &keys, uint64_t key) {
-		if (keys.empty() || keys.back() != key) {
-			keys.push_back(key);
-		}
-	}
-
-	// Lookup over a sorted unique key list. Keeps a hint so that nearby keys avoid a binary search.
-	struct NodeCursor {
-		const uint64_t *keys;
-		size_t count;
-		size_t hint;
-
-		float value(const StdVector<float> &values, int32_t i, int32_t k) {
-			const uint64_t key = make_node_key(i, k);
-			if (hint < count && keys[hint] == key) {
-				return values[hint];
-			}
-			if (hint + 1 < count && keys[hint + 1] == key) {
-				++hint;
-				return values[hint];
-			}
-			const uint64_t *it = std::lower_bound(keys, keys + count, key);
-			ZN_ASSERT(it != keys + count && *it == key);
-			hint = size_t(it - keys);
-			return values[hint];
-		}
 	};
 
 	static float lerp(float a, float b, float t) {
