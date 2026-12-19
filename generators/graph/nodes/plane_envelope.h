@@ -142,6 +142,12 @@ void register_plane_envelope_node(Span<NodeType> types) {
 		for (int i = 0; i < packed.size(); ++i) {
 			values.push_back(packed[i]);
 		}
+		// Shader generation can run without compilation, so it validates the same way compile does. The GLSL
+		// generator indexes the peak data by stride, so invalid input must not reach it.
+		if (!is_valid_plane_envelope_input(planes, floor, values)) {
+			ctx.make_error(String("PlaneEnvelope2D has invalid parameters"));
+			return;
+		}
 		PlaneEnvelopeData data;
 		data.values = std::move(values);
 		PlaneEnvelopeParams p;

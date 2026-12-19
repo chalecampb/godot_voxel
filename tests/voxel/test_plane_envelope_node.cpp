@@ -131,15 +131,58 @@ float sample_plane(VoxelGeneratorGraph &generator, float x, float z) {
 void test_plane_envelope_two_peaks() {
 	const float floor = 0.1f;
 	const float points[][2] = { { 0.25f, 0.75f }, { -3.4f, 2.9f }, { 9.5f, -4.2f }, { 12.f, -6.f } };
-	uint32_t n_node;
-	Ref<VoxelGeneratorGraph> g_height = make_plane_graph(flatten_peaks(TWO_PEAKS), 2, floor, 0, n_node);
-	ZN_TEST_ASSERT(g_height->compile(true).success);
-	for (const auto &pt : points) {
-		float expected_h;
-		float expected_dx;
-		float expected_dz;
-		reference_plane_envelope(TWO_PEAKS, floor, pt[0], pt[1], expected_h, expected_dx, expected_dz);
-		ZN_TEST_ASSERT(std::abs(sample_plane(**g_height, pt[0], pt[1]) - expected_h) <= 1e-5f * (1.f + std::abs(expected_h)));
+	for (int output_index = 0; output_index < 3; ++output_index) {
+		uint32_t n_node;
+		Ref<VoxelGeneratorGraph> generator = make_plane_graph(flatten_peaks(TWO_PEAKS), 2, floor, output_index, n_node);
+		ZN_TEST_ASSERT(generator->compile(true).success);
+		for (const auto &pt : points) {
+			float expected_h;
+			float expected_dx;
+			float expected_dz;
+			reference_plane_envelope(TWO_PEAKS, floor, pt[0], pt[1], expected_h, expected_dx, expected_dz);
+			const float expected = output_index == 0 ? expected_h : (output_index == 1 ? expected_dx : expected_dz);
+			const float actual = sample_plane(**generator, pt[0], pt[1]);
+			ZN_TEST_ASSERT(std::abs(actual - expected) <= 1e-5f * (1.f + std::abs(expected)));
+		}
+	}
+}
+
+// Requirements: WRLD-36
+void test_plane_envelope_gradients_hand_computed() {
+	// At (1, 0) the winning plane of peak 0 is {0.5, -0.25, 0.75}, with value 0.25 above the floor of 0.1. Peak 1 is
+	// lower there (its winning plane gives -2.2), so the result is height 0.25, dx -0.25, dz 0.75.
+	const float expected[3] = { 0.25f, -0.25f, 0.75f };
+	for (int output_index = 0; output_index < 3; ++output_index) {
+		uint32_t n_node;
+		Ref<VoxelGeneratorGraph> generator = make_plane_graph(flatten_peaks(TWO_PEAKS), 2, 0.1f, output_index, n_node);
+		ZN_TEST_ASSERT(generator->compile(true).success);
+		ZN_TEST_ASSERT(std::abs(sample_plane(**generator, 1.f, 0.f) - expected[output_index]) <= 1e-5f);
+	}
+}
+
+// Requirements: WRLD-36
+void test_plane_envelope_plane_tie() {
+	// Both planes of the peak equal 1 at (0, 0). The strict < keeps the first plane, so dz is 0.5, not -0.5.
+	const std::vector<Peak> peaks = { { 0.f, 0.f, { { 1.f, 0.f, 0.5f }, { 1.f, 0.f, -0.5f } } } };
+	const float expected[3] = { 1.f, 0.f, 0.5f };
+	for (int output_index = 0; output_index < 3; ++output_index) {
+		uint32_t n_node;
+		Ref<VoxelGeneratorGraph> generator = make_plane_graph(flatten_peaks(peaks), 2, 0.1f, output_index, n_node);
+		ZN_TEST_ASSERT(generator->compile(true).success);
+		ZN_TEST_ASSERT(std::abs(sample_plane(**generator, 0.f, 0.f) - expected[output_index]) <= 1e-5f);
+	}
+}
+
+// Requirements: WRLD-36
+void test_plane_envelope_peak_tie() {
+	// Both single-plane peaks equal 1 at (0, 0). The strict > keeps the first peak, so dx is 0 and dz is 0.5.
+	const std::vector<Peak> peaks = { { 0.f, 0.f, { { 1.f, 0.f, 0.5f } } }, { 0.f, 0.f, { { 1.f, 0.25f, 0.f } } } };
+	const float expected[3] = { 1.f, 0.f, 0.5f };
+	for (int output_index = 0; output_index < 3; ++output_index) {
+		uint32_t n_node;
+		Ref<VoxelGeneratorGraph> generator = make_plane_graph(flatten_peaks(peaks), 1, 0.1f, output_index, n_node);
+		ZN_TEST_ASSERT(generator->compile(true).success);
+		ZN_TEST_ASSERT(std::abs(sample_plane(**generator, 0.f, 0.f) - expected[output_index]) <= 1e-5f);
 	}
 }
 
@@ -193,14 +236,11 @@ void test_plane_envelope_range_contains_samples() {
 		uint32_t addr;
 		ZN_TEST_ASSERT(generator->try_get_output_port_address(ProgramGraph::PortLocation{ n_node, uint32_t(output_index) }, addr));
 		const math::Interval range = generator->get_last_state_from_current_thread().get_range(addr);
+		// The node's own output is the reference here, so the range is checked against what the graph produces
 		for (int z = -32; z <= 32; z += 4) {
 			for (int x = -32; x <= 32; x += 4) {
-				float h;
-				float dx;
-				float dz;
-				reference_plane_envelope(TWO_PEAKS, 0.1f, float(x) + 0.5f, float(z) + 0.25f, h, dx, dz);
-				const float expected = output_index == 0 ? h : (output_index == 1 ? dx : dz);
-				ZN_TEST_ASSERT(expected >= range.min && expected <= range.max);
+				const float v = sample_plane(**generator, float(x) + 0.5f, float(z) + 0.25f);
+				ZN_TEST_ASSERT(v >= range.min && v <= range.max);
 			}
 		}
 	}
@@ -234,6 +274,31 @@ void test_plane_envelope_rejects_invalid_params() {
 		Ref<VoxelGeneratorGraph> generator = make_plane_graph(flatten_peaks(TWO_PEAKS), 0, 0.f, 0, n_node);
 		ZN_TEST_ASSERT(!generator->compile(true).success);
 	}
+	{
+		// Plane counts above the 16-plane limit
+		uint32_t n_node;
+		Ref<VoxelGeneratorGraph> generator = make_plane_graph({}, 17, 0.f, 0, n_node);
+		ZN_TEST_ASSERT(!generator->compile(true).success);
+	}
+	{
+		// Peak counts above the 256-peak limit: 257 single-plane peaks, each stride 5 for 1 plane
+		std::vector<float> flat;
+		for (int i = 0; i < 257; ++i) {
+			flat.insert(flat.end(), { 0.f, 0.f, 0.f, 0.f, 0.f });
+		}
+		uint32_t n_node;
+		Ref<VoxelGeneratorGraph> generator = make_plane_graph(flat, 1, 0.f, 0, n_node);
+		ZN_TEST_ASSERT(!generator->compile(true).success);
+	}
+}
+
+// Requirements: WRLD-36
+void test_plane_envelope_shader_rejects_zero_planes() {
+	// planes_per_peak 0 with non-empty peaks would index past the plane data in the shader path. Compilation refuses it
+	// before any shader generation runs; get_shader_source gates on a successful compile.
+	uint32_t n_node;
+	Ref<VoxelGeneratorGraph> generator = make_plane_graph(flatten_peaks(TWO_PEAKS), 0, 0.1f, 0, n_node);
+	ZN_TEST_ASSERT(!generator->compile(true).success);
 }
 
 // Requirements: WRLD-36

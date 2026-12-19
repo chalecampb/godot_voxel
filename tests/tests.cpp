@@ -138,10 +138,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_hash_cellular_rejects_invalid_params);
 	VOXEL_TEST(test_hash_cellular_shader);
 VOXEL_TEST(test_plane_envelope_two_peaks);
+VOXEL_TEST(test_plane_envelope_gradients_hand_computed);
+VOXEL_TEST(test_plane_envelope_plane_tie);
+VOXEL_TEST(test_plane_envelope_peak_tie);
 VOXEL_TEST(test_plane_envelope_empty_gives_floor);
 VOXEL_TEST(test_plane_envelope_batch_independent);
 VOXEL_TEST(test_plane_envelope_range_contains_samples);
 VOXEL_TEST(test_plane_envelope_rejects_invalid_params);
+VOXEL_TEST(test_plane_envelope_shader_rejects_zero_planes);
 VOXEL_TEST(test_plane_envelope_save_load);
 VOXEL_TEST(test_plane_envelope_shader);
 	VOXEL_TEST(test_hash_2d_node_matches_reference);
