@@ -1,6 +1,28 @@
 # VoxelGeneratorGraph nodes
 
-This page lists all nodes that can be used in [VoxelGeneratorGraph](api/VoxelGeneratorGraph.md) and [VoxelGraphFunction](api/VoxelGraphFunction.md).## Input
+This page lists all nodes that can be used in [VoxelGeneratorGraph](api/VoxelGeneratorGraph.md) and [VoxelGraphFunction](api/VoxelGraphFunction.md).## Functions
+
+### ScriptGraphNode
+
+
+Runs a custom [VoxelGraphScriptNode](https://docs.godotengine.org/en/stable/classes/class_voxelgraphscriptnode.html) resource backed by a script contract. Inputs, outputs, and parameters are defined by the assigned script.
+
+## Generate
+
+### Cached2D
+
+Inputs: `x`, `z`
+Outputs: `out`
+Parameters: `function`, `spacing`, `max_tiles`
+
+Evaluates a 2D [VoxelGraphFunction](api/VoxelGraphFunction.md) with inputs `InputX` and `InputZ` and one output, through a cache of its values on a lattice of nodes spaced by `spacing`. Positions between nodes are interpolated bilinearly. Nodes are computed when first needed and kept in a bounded least-recently-used cache of `max_tiles` tiles of 8x8 nodes. Use it when the same 2D function is sampled many times, such as heightmaps reused across a column of blocks. The function may only use `InputX` and `InputZ`, and cannot contain another Cached2D node. In shaders, the function is inlined and evaluated exactly at every position, so shader results can differ slightly from the interpolated CPU values.
+
+### ScriptGraphTexture2D
+
+
+Runs a VoxelGraphScriptNode as a bounded procedural 2D field. Requires float inputs x and z and get_output_bounds() returning finite Vector2 bounds for every output.
+
+## Input
 
 ### CustomInput
 
@@ -232,17 +254,6 @@ Inputs: `in`
 Outputs: `out`
 
 Pass-through node, allowing to better organize the path of long connections.
-
-### ScriptGraphNode
-
-Runs a custom [VoxelGraphScriptNode](api/VoxelGraphScriptNode.md) resource backed by a script contract. Inputs, outputs, and parameters are defined by the assigned script.
-
-### ScriptGraphTexture2D
-
-Inputs: `x`, `z`
-Outputs: defined by the assigned script
-
-Runs a [VoxelGraphScriptNode](api/VoxelGraphScriptNode.md) as a procedural 2D field. Its script must define exactly two float inputs named `x` and `z`, in that order, and float outputs. It must also implement `get_output_bounds()`, returning a Dictionary that maps every output name to a `Vector2(min, max)`. Bounds must be finite, ordered, and representable as floats. The declared intervals constrain CPU and GPU results and are used for graph range analysis.
 
 ## Noise
 
