@@ -8,7 +8,7 @@ struct Node {
     const char *description;
 };
 
-static const unsigned int COUNT = 63;
+static const unsigned int COUNT = 64;
 static const Node g_data[COUNT] = {
     {"Abs", "Math", "If [code]x[/code] is negative, returns [code]x[/code] as a positive number. Otherwise, returns [code]x[/code]."},
     {"Add", "Ops", "Returns the sum of [code]a[/code] and [code]b[/code]"},
@@ -46,6 +46,7 @@ static const Node g_data[COUNT] = {
     {"Hash2D", "Noise", "Returns the integer lattice hash at `(x, y)` without interpolation: the input is quantised to a 1/16 grid and hashed, so non-integer inputs hash to the cell they fall in. Lattice values are bit-identical on every processor and graphics device. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there."},
     {"SlopeCellNoise2D", "Noise", "Cell noise whose cell phases follow a slope. Each octave is a weighted mean of cosines over the 3x3 jittered cells around `(x, z)`, with phase direction given by `(slope_x, slope_z)`. The slope is scaled by `strength`-independent direction terms and, when `slope_feedback` is non-zero, updated by each octave's gradient. Output is `out` in the range [-A, A], where A is `amplitude` times the largest magnitude of `strength` times the sum of `gain` powers over `octaves`. Octaves must be between 1 and 8, `frequency` and `lacunarity` must be positive, `jitter` must be between 0 and 1, and `direction_floor` must be positive."},
     {"HashCellular2D", "Noise", "Returns the squared distances from `(x, y)` to the nearest jittered point (`f1`) and to the second nearest (`f2`). Each unit cell holds one point at `(i + margin + jitter * hash, j + margin + jitter * hash)`, and the 3x3 cells around the input are searched. `margin` and `jitter` must be non-negative and their sum must not exceed 1."},
+    {"PlaneEnvelope2D", "Noise", "Height is the maximum over peaks of each peak's lower envelope, meaning the minimum over that peak's planes, floored at `floor`. Also outputs the gradient `(dx, dz)` of the plane that attains it. `peaks` is a flat list: for each peak, `cx`, `cz`, then `h0`, `kx`, `kz` for each of `planes_per_peak` planes. Its length must be a multiple of `2 + 3 * planes_per_peak`, there can be at most 256 peaks, and every value and `floor` must be finite."},
     {"Noise3D", "Noise", "Returns 3D noise at coordinates `(x, y, z)` using one of the [url=Noise]Noise[/url] subclasses provided by Godot."},
     {"Normalize", "Vector", "Returns the normalized coordinates of the given [code](x, y, z)[/code] 3D vector, such that the length of the output vector is 1."},
     {"OutputSDF", "Output", "Sets the Signed Distance Field value of the current voxel."},
