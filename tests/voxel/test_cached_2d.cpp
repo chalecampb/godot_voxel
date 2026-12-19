@@ -242,7 +242,7 @@ void test_cached_2d_field_threads() {
 		th.join();
 	}
 	ZN_TEST_ASSERT(mismatches.load() == 0);
-	ZN_TEST_ASSERT(shared.get_tile_count() <= 16 * 16);
+	ZN_TEST_ASSERT(shared.get_tile_count() <= 16);
 }
 
 // Requirements: WRLD-36
@@ -278,6 +278,34 @@ void test_cached_2d_field_node_range() {
 	ZN_TEST_ASSERT(!field.try_get_node_range(
 			math::Interval(0.f, INFINITY), math::Interval(0.f, 1.f), inf_range, TestEvaluator()
 	));
+}
+
+namespace {
+
+// Evaluator returning a non-finite value at selected nodes, and finite values elsewhere
+struct NonFiniteNodeEvaluator {
+	float bad_value;
+
+	void operator()(Span<const float> x, Span<const float> z, Span<float> out) const {
+		for (size_t i = 0; i < x.size(); ++i) {
+			out[i] = x[i] > 0.5f ? bad_value : test_function(x[i], z[i]);
+		}
+	}
+};
+
+} // namespace
+
+// Requirements: WRLD-36
+void test_cached_2d_field_node_range_rejects_non_finite_nodes() {
+	// A non-finite node inside the box must not give a node range: the caller then analyses the function instead
+	const math::Interval x(0.f, 1.f);
+	const math::Interval z(0.f, 1.f);
+	const float bad_values[] = { NAN, INFINITY, -INFINITY };
+	for (float bad : bad_values) {
+		Cached2DField field(0.5f, 65536);
+		math::Interval range;
+		ZN_TEST_ASSERT(!field.try_get_node_range(x, z, range, NonFiniteNodeEvaluator{ bad }));
+	}
 }
 
 // Requirements: WRLD-36
@@ -611,8 +639,13 @@ void test_cached_2d_node_range_is_sound() {
 		uint32_t addr;
 		ZN_TEST_ASSERT(generator->try_get_output_port_address(ProgramGraph::PortLocation{ cached_node, 0 }, addr));
 		const math::Interval range = generator->get_last_state_from_current_thread().get_range(addr);
-		for (float z = float(box[0].z); z <= float(box[1].z); z += 0.37f) {
-			for (float x = float(box[0].x); x <= float(box[1].x); x += 0.41f) {
+		// A fixed grid of 65 x 65 samples per box keeps the huge box cheap
+		const float step_x = float(box[1].x - box[0].x) / 64.f;
+		const float step_z = float(box[1].z - box[0].z) / 64.f;
+		for (int iz = 0; iz <= 64; ++iz) {
+			for (int ix = 0; ix <= 64; ++ix) {
+				const float x = float(box[0].x) + step_x * float(ix);
+				const float z = float(box[0].z) + step_z * float(iz);
 				ZN_TEST_ASSERT(range.contains(sample_generator(**generator, x, z)));
 			}
 		}
@@ -698,28 +731,50 @@ void test_cached_2d_node_block_order_independent() {
 	const Vector3f min_pos(-64.f, -1.f, -64.f);
 	const Vector3f max_pos(64.f, 1.f, 64.f);
 	const StdVector<float> ys(count, 0.f);
-	forward->generate_series(
-			Span<const float>(xs.data(), count),
-			Span<const float>(ys.data(), count),
-			Span<const float>(zs.data(), count),
-			VoxelBuffer::CHANNEL_SDF,
-			Span<float>(out_forward.data(), count),
-			min_pos,
-			max_pos
-	);
-	StdVector<float> rx(xs.rbegin(), xs.rend());
-	StdVector<float> rz(zs.rbegin(), zs.rend());
-	reversed->generate_series(
-			Span<const float>(rx.data(), count),
-			Span<const float>(ys.data(), count),
-			Span<const float>(rz.data(), count),
-			VoxelBuffer::CHANNEL_SDF,
-			Span<float>(out_reversed.data(), count),
-			min_pos,
-			max_pos
-	);
+
+	// Several calls per generator, of different sizes: the forward generator goes through the chunks in order,
+	// the reversed one through them in reverse order, each chunk's positions also in reverse.
+	const unsigned int forward_chunk = 37;
+	const unsigned int reversed_chunk = 43;
+	for (unsigned int begin = 0; begin < count; begin += forward_chunk) {
+		const unsigned int n = begin + forward_chunk <= count ? forward_chunk : count - begin;
+		forward->generate_series(
+				Span<const float>(xs.data() + begin, n),
+				Span<const float>(ys.data() + begin, n),
+				Span<const float>(zs.data() + begin, n),
+				VoxelBuffer::CHANNEL_SDF,
+				Span<float>(out_forward.data() + begin, n),
+				min_pos,
+				max_pos
+		);
+	}
+	// Reversed generator: chunks visited from the end, each chunk filled from its own reversed positions
+	const unsigned int chunk_count = (count + reversed_chunk - 1) / reversed_chunk;
+	for (unsigned int c = chunk_count; c-- > 0;) {
+		const unsigned int begin = c * reversed_chunk;
+		const unsigned int n = begin + reversed_chunk <= count ? reversed_chunk : count - begin;
+		StdVector<float> cx(xs.begin() + begin, xs.begin() + begin + n);
+		StdVector<float> cz(zs.begin() + begin, zs.begin() + begin + n);
+		StdVector<float> cy(n, 0.f);
+		StdVector<float> cx_rev(cx.rbegin(), cx.rend());
+		StdVector<float> cz_rev(cz.rbegin(), cz.rend());
+		StdVector<float> cvalues(n);
+		reversed->generate_series(
+				Span<const float>(cx_rev.data(), n),
+				Span<const float>(cy.data(), n),
+				Span<const float>(cz_rev.data(), n),
+				VoxelBuffer::CHANNEL_SDF,
+				Span<float>(cvalues.data(), n),
+				min_pos,
+				max_pos
+		);
+		// cvalues[j] is the value at position begin + (n - 1 - j)
+		for (unsigned int j = 0; j < n; ++j) {
+			out_reversed[begin + (n - 1 - j)] = cvalues[j];
+		}
+	}
 	for (unsigned int i = 0; i < count; ++i) {
-		ZN_TEST_ASSERT(out_forward[i] == out_reversed[count - 1 - i]);
+		ZN_TEST_ASSERT(out_forward[i] == out_reversed[i]);
 	}
 }
 
