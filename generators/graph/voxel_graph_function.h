@@ -101,6 +101,7 @@ public:
 		NODE_SPOTS_3D,
 		NODE_SCRIPT_GRAPH,
 		NODE_SCRIPT_GRAPH_TEXTURE_2D,
+		NODE_HASH_VALUE_NOISE_2D,
 
 	// Optional features down (to avoid diffs in docs when building both versions)
 	// Keep in mind this enum's values should not be used in persistent context (saves)
