@@ -239,10 +239,10 @@ void test_slope_cell_noise_zero_slope() {
 		series += g;
 		g *= p.gain;
 	}
-	const float expected_amplitude = p.amplitude * 2.f * series;
+	const float expected_height = p.amplitude * 2.f * series;
 	const float samples[][2] = { { 0.f, 0.f }, { 3.7f, -1.2f }, { -20.5f, 44.25f } };
 	for (const auto &s : samples) {
-		ZN_TEST_ASSERT(std::abs(sample_plane(**generator, s[0], s[1])) <= expected_amplitude + 1e-5f);
+		ZN_TEST_ASSERT(std::abs(sample_plane(**generator, s[0], s[1]) - expected_height) <= 1e-5f * (1.f + expected_height));
 	}
 }
 
