@@ -7,18 +7,47 @@ At the moment, this module doesn't have a distinct release schedule, so this cha
 
 I try to minimize breaking changes, but there are usually a few in each release which I list in detail, so watch out for that section.
 
-Development - master branch
------------------------------
+1.7.1 dev - master branch
+-------------------------------
+
+- Improvements
+    - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
+
+- Fixes
+    - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
+    - Fixed crash on exit when mesh blocks were still queued for destruction (they pushed tasks to an already destroyed task runner)
+    - `VoxelBlockyTypeLibrary`: fixed new types sometimes not getting registered in the ID list, if vacant entries already existed (#891)
+    - `VoxelGeneratorGraph`: fixed `use_xz_caching` never skipping any operation (inputs other than X and Z dragged the whole graph into the outer group), and constant fills of skipped operations being applied to the wrong ones once it does
+    - `VoxelGeneratorImage`: removed error spam when assigning a new instance to a terrain in the editor before an image was set
+    - `VoxelGeneratorImage`: fixed crash after assigning an image of size (0,0)
+    - `VoxelMeshSDF`: fixed different result between `bake` and `bake_async` when not using floodfill mode (#898)
+
+
+1.7 - 20/08/2026 - tag `v1.7`
+-------------------------------
+
+- Improvements
+    - Added compute shader caching (thanks to chalecampb #866)
+    - `VoxelNode`: exposes `get_voxel_tool` instead of it being repeated in its child classes.
+    - `ZN_FastNoiseLite`: Editor: added support for noise analysis window, formerly present only on `FastNoise2` (This is mainly a debug tool for internal development of graph generators).
+    - Editor: range analysis debugging now also shows actual min/max on outputs connected to `SdfPreview` nodes. This is mainly to investigate internal bugs.
 
 - Fixes
     - Extension: fixed crash when expanding plugin resources in the inspector and other similar actions involving previews (see https://github.com/godotengine/godot-cpp/pull/1928)
+    - Extension: fixed .vox importer options (#882)
     - Noises: editor: allow to set `period` larger than what inspector sliders allow, by typing the value.
     - `VoxelBlockSerializer`: fixed incorrect serialization when using a compression mode. LZ4 mode was incorrectly writing the LZ4_BE header, which couldn't be deserialized (and still can't without manually replacing the header with LZ4), and ZSTD mode was producing LZ4 instead.
     - `VoxelBlockyModelFluid`: fixed fluid voxels below another fluid voxel were producing mesh collisions. They should never do because mesh collisions are for solid stuff.
     - `VoxelBoxMover`: fixed some cases where step climbing didn't trigger or made player intersect with blocks (thanks to help from NuclearPhoenixx #813)
+    - `VoxelGeneratorGraph`: fixed FastNoiseLite cellular noise range wasn't properly estimated when a fractal was used, leading to disappearing chunks at close range
     - `VoxelInstanceLibraryMultimeshItem`: fixed mesh LOD distances did not scale properly with `lod_index` when using `VoxelLodTerrain` with the `Octree` streaming system
+    - `VoxelLodTerrain`: added option to set each LOD distances manually (#379)
+    - `VoxelStreamSQLite`: fixed some hangs and failures when using functions of the stream on the main thread while the terrain's threaded tasks are still using it (#881)
     - `VoxelTool`: fixed `do_path` was sometimes generating `is_valid_block_position` errors
     - `VoxelToolBuffer`: `paste_masked_writable_list` is now implemented
+
+- Breaking changes
+    - `VoxelTerrain` and `VoxelLodTerrain`: removed `run_stream_in_editor`. Streams and generators will always run in editor, unless they use a script that is not in tool mode.
 
 
 1.6 - 04/02/2026 - tag `v1.6`

@@ -159,6 +159,18 @@ VoxelGraphEditor::VoxelGraphEditor() {
 			toolbar->add_child(menu_button);
 			_debug_menu_button = menu_button;
 		}
+		{
+			MenuButton *menu_button = memnew(MenuButton);
+			menu_button->set_text(ZN_TTR("Select"));
+			menu_button->set_switch_on_hover(true);
+			menu_button->connect("pressed", callable_mp(this, &Self::on_select_menu_pressed));
+
+			PopupMenu *popup_menu = menu_button->get_popup();
+			popup_menu->connect("id_pressed", callable_mp(this, &Self::on_select_menu_id_pressed));
+
+			toolbar->add_child(menu_button);
+			_select_menu_button = menu_button;
+		}
 
 		_profile_label = memnew(Label);
 		toolbar->add_child(_profile_label);
@@ -334,6 +346,7 @@ void VoxelGraphEditor::set_voxel_node(VoxelNode *node) {
 	} else {
 		ZN_PRINT_VERBOSE(format("Reference node for VoxelGraph gizmos: {}", String(node->get_path())));
 		_debug_renderer.set_world(node->get_world_3d().ptr());
+		update_range_analysis_gizmo();
 	}
 }
 
@@ -884,6 +897,75 @@ void VoxelGraphEditor::_on_menu_id_pressed(int id) {
 	}
 }
 
+void VoxelGraphEditor::on_select_menu_pressed() {
+	ZN_ASSERT_RETURN(_graph.is_valid());
+
+	PopupMenu *popup_menu = _select_menu_button->get_popup();
+	popup_menu->clear();
+
+	struct NameIDPair {
+		String name;
+		int id;
+	};
+
+	StdVector<NameIDPair> names;
+
+	for (int child_index = 0; child_index < _graph_edit->get_child_count(); ++child_index) {
+		VoxelGraphEditorNode *node_view = Object::cast_to<VoxelGraphEditorNode>(_graph_edit->get_child(child_index));
+		if (node_view == nullptr) {
+			continue;
+		}
+		const int node_id = node_view->get_generator_node_id();
+		const String name = String(_graph->get_node_name(node_id));
+		if (name.is_empty()) {
+			continue;
+		}
+		names.push_back({ name, node_id });
+	}
+
+	if (names.size() == 0) {
+		const int i = popup_menu->get_item_count();
+		popup_menu->add_item(ZN_TTR("No named nodes"));
+		popup_menu->set_item_disabled(i, true);
+		return;
+	}
+
+	struct Sorter {
+		bool operator()(const NameIDPair &a, const NameIDPair &b) const {
+			return a.name < b.name;
+		}
+	};
+
+	SortArray<NameIDPair, Sorter> sa;
+	sa.sort(names.data(), names.size());
+
+	for (const NameIDPair &p : names) {
+		popup_menu->add_item(p.name, p.id);
+	}
+}
+
+static void scroll_to_node(GraphEdit &graph, const GraphNode &node) {
+	// Found that by trial and error. Dunno if there is a smarter way?
+	set_graph_edit_scroll_offset(
+			graph, (node.get_position_offset() + node.get_size() * 0.5) * graph.get_zoom() - graph.get_size() * 0.5
+	);
+}
+
+void VoxelGraphEditor::on_select_menu_id_pressed(int id) {
+	const String node_view_path = node_to_gui_name(id);
+	GraphNode *selected_node = get_node_typed<GraphNode>(*_graph_edit, node_view_path);
+	ZN_ASSERT_RETURN(selected_node != nullptr);
+
+	scroll_to_node(*_graph_edit, *selected_node);
+
+	for (int child_index = 0; child_index < _graph_edit->get_child_count(); ++child_index) {
+		GraphNode *node = Object::cast_to<GraphNode>(_graph_edit->get_child(child_index));
+		if (node != nullptr) {
+			node->set_selected(node == selected_node);
+		}
+	}
+}
+
 void VoxelGraphEditor::_on_graph_node_dragged(Vector2 from, Vector2 to, int id) {
 	// Note, this doesn't actually modify the graph through UndoRedo?
 	_undo_redo->create_action(ZN_TTR("Move nodes"));
@@ -1136,6 +1218,86 @@ void VoxelGraphEditor::update_range_analysis_previews() {
 	ERR_FAIL_COND(!adapter.is_good());
 
 	const AABB aabb = _range_analysis_dialog->get_aabb();
+
+	// Compute actual ranges at outputs connected to preview nodes
+	StdUnorderedMap<uint32_t, math::Interval> actual_ranges;
+	{
+		StdVector<VoxelGraphEditorNodePreviewInfo> slice_preview_infos = get_slice_previews();
+
+		const Vector3i min_pos = to_vec3i(math::floor(aabb.position));
+		const Vector3i max_pos = to_vec3i(math::ceil(aabb.position + aabb.size));
+		const Vector3i res = max_pos - min_pos;
+		const uint64_t volume64 = Vector3iUtil::get_volume_u64(res);
+		const uint64_t max_volume = 256 * 256 * 256;
+
+		if (volume64 < max_volume) {
+			const uint32_t volume = static_cast<uint32_t>(volume64);
+			const uint32_t chunk_size = 256;
+			const uint32_t num_chunks = math::ceildiv(volume, chunk_size);
+			ZN_ASSERT_RETURN(num_chunks > 0);
+
+			StdVector<float> x_vec;
+			StdVector<float> y_vec;
+			StdVector<float> z_vec;
+
+			ZN_ASSERT_RETURN((num_chunks * chunk_size) >= volume);
+			const uint32_t last_chunk_size = (num_chunks * chunk_size) == volume ? chunk_size : volume % chunk_size;
+			const uint32_t last_chunk_index = num_chunks - 1;
+
+			Vector3i voxel_pos = min_pos;
+
+			for (uint32_t chunk_index = 0; chunk_index < num_chunks; ++chunk_index) {
+				const uint32_t rel_size = chunk_index < last_chunk_index ? chunk_size : last_chunk_size;
+
+				x_vec.resize(rel_size);
+				y_vec.resize(rel_size);
+				z_vec.resize(rel_size);
+
+				for (unsigned int rel_index = 0; rel_index < rel_size; ++rel_index) {
+					++voxel_pos.x;
+					if (voxel_pos.x == max_pos.x) {
+						voxel_pos.x = min_pos.x;
+						++voxel_pos.y;
+						if (voxel_pos.y == max_pos.y) {
+							voxel_pos.y = min_pos.y;
+							++voxel_pos.z;
+						}
+					}
+
+					x_vec[rel_index] = voxel_pos.x;
+					y_vec[rel_index] = voxel_pos.y;
+					z_vec[rel_index] = voxel_pos.z;
+				}
+
+				{
+					Span<float> x_coords = to_span(x_vec);
+					Span<float> y_coords = to_span(y_vec);
+					Span<float> z_coords = to_span(z_vec);
+
+					adapter.generate_set(x_coords, y_coords, z_coords);
+				}
+
+				const pg::Runtime::State &last_state = adapter.get_last_state_from_current_thread();
+
+				for (const VoxelGraphEditorNodePreviewInfo &info : slice_preview_infos) {
+					const pg::Runtime::Buffer &buffer = last_state.get_buffer(info.address);
+
+					ZN_ASSERT_CONTINUE(buffer.data != nullptr);
+					Span<const float> buffer_s(buffer.data, buffer.size);
+					ZN_ASSERT_CONTINUE(buffer_s.size() > 0);
+
+					math::Interval range = math::Interval::from_single_value(buffer_s[0]);
+					for (const float v : buffer_s) {
+						range.add_point(v);
+					}
+
+					math::Interval &accum_range = actual_ranges[info.address];
+					accum_range.add_interval(range);
+				}
+			}
+		}
+	}
+
 	adapter.debug_analyze_range(math::floor_to_int(aabb.position), math::floor_to_int(aabb.position + aabb.size));
 
 	const pg::Runtime::State &state = adapter.get_last_state_from_current_thread();
@@ -1156,7 +1318,7 @@ void VoxelGraphEditor::update_range_analysis_previews() {
 		// TODO Would be nice if GraphEdit's minimap would take such coloring into account...
 		node_view->set_modulate(greyed_out_color);
 
-		node_view->update_range_analysis_tooltips(adapter, state);
+		node_view->update_range_analysis_tooltips(adapter, state, actual_ranges);
 	}
 
 	// Highlight only nodes that will actually run.
@@ -1201,9 +1363,9 @@ void VoxelGraphEditor::update_range_analysis_gizmo() {
 	_debug_renderer.end();
 }
 
-void VoxelGraphEditor::update_slice_previews() {
+StdVector<VoxelGraphEditorNodePreviewInfo> VoxelGraphEditor::get_slice_previews() const {
 	GraphEditorAdapter adapter(_generator, _graph);
-	StdVector<VoxelGraphEditorNodePreview::PreviewInfo> previews;
+	StdVector<VoxelGraphEditorNodePreviewInfo> previews;
 
 	// Gather preview nodes
 	for (int i = 0; i < _graph_edit->get_child_count(); ++i) {
@@ -1219,7 +1381,7 @@ void VoxelGraphEditor::update_slice_previews() {
 			// Not connected?
 			continue;
 		}
-		VoxelGraphEditorNodePreview::PreviewInfo info;
+		VoxelGraphEditorNodePreviewInfo info;
 		info.control = node->get_preview();
 		if (!adapter.try_get_output_port_address(src, info.address)) {
 			// Not part of the compiled result
@@ -1229,6 +1391,12 @@ void VoxelGraphEditor::update_slice_previews() {
 		previews.push_back(info);
 	}
 
+	return previews;
+}
+
+void VoxelGraphEditor::update_slice_previews() {
+	StdVector<VoxelGraphEditorNodePreviewInfo> previews = get_slice_previews();
+	GraphEditorAdapter adapter(_generator, _graph);
 	VoxelGraphEditorNodePreview::update_previews(
 			adapter, to_span(previews), _node_preview_mode, _preview_scale, _preview_offset
 	);

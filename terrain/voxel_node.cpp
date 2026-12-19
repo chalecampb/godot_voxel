@@ -1,4 +1,5 @@
 #include "voxel_node.h"
+#include "voxel_save_completion_tracker.h"
 #include "../constants/voxel_string_names.h"
 #include "../edition/voxel_tool.h"
 #include "../generators/graph/voxel_generator_graph.h"
@@ -118,6 +119,17 @@ Ref<VoxelTool> VoxelNode::get_voxel_tool() {
 	return Ref<VoxelTool>();
 }
 
+void VoxelNode::save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) {
+	ZN_PRINT_ERROR("Not implemented");
+}
+
+Ref<VoxelSaveCompletionTracker> VoxelNode::_b_save_modified_blocks() {
+	std::shared_ptr<AsyncDependencyTracker> tracker = make_shared_instance<AsyncDependencyTracker>();
+	save_all_modified_blocks(true, tracker);
+	ZN_ASSERT_RETURN_V(tracker != nullptr, Ref<VoxelSaveCompletionTracker>());
+	return VoxelSaveCompletionTracker::create(tracker);
+}
+
 Node3D *VoxelNode::convert_to_nodes(const BitField<NodeConversionFlags> flags) const {
 	ZN_PRINT_ERROR("Not implemented");
 	// Implemented in subclasses
@@ -177,7 +189,8 @@ void VoxelNode::get_configuration_warnings(PackedStringArray &warnings) const {
 				// properly?
 				warnings.append(
 						ZN_TTR("Careful, don't edit your custom stream while it's running, "
-							   "it can cause crashes. Turn off `run_stream_in_editor` before doing so.")
+							   "it can cause crashes. To prevent it from running in the editor, remove tool mode from "
+							   "your script.")
 				);
 			} else {
 				warnings.append(ZN_TTR("The custom stream is not tool, the editor won't be able to use it."));
@@ -209,7 +222,8 @@ void VoxelNode::get_configuration_warnings(PackedStringArray &warnings) const {
 				// properly?
 				warnings.append(
 						ZN_TTR("Careful, don't edit your custom generator while it's running, "
-							   "it can cause crashes. Turn off `run_stream_in_editor` before doing so.")
+							   "it can cause crashes. To prevent it from running in the editor, remove tool mode from "
+							   "your script.")
 				);
 			} else {
 				can_check_generator_channels = false;
@@ -377,6 +391,9 @@ void VoxelNode::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_render_layers_mask", "mask"), &VoxelNode::set_render_layers_mask);
 	ClassDB::bind_method(D_METHOD("get_render_layers_mask"), &VoxelNode::get_render_layers_mask);
+
+	ClassDB::bind_method(D_METHOD("get_voxel_tool"), &VoxelNode::get_voxel_tool);
+	ClassDB::bind_method(D_METHOD("save_modified_blocks"), &VoxelNode::_b_save_modified_blocks);
 
 	ClassDB::bind_method(D_METHOD("convert_to_nodes", "flags"), &VoxelNode::convert_to_nodes);
 

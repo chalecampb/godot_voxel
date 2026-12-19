@@ -5,10 +5,10 @@
 #include "../streams/load_all_blocks_data_task.h"
 #include "../streams/load_block_data_task.h"
 #include "../streams/save_block_data_task.h"
+#include "../util/godot/classes/display_server.h"
 #include "../util/godot/classes/os.h"
 #include "../util/godot/classes/project_settings.h"
 #include "../util/godot/classes/rd_sampler_state.h"
-#include "../util/godot/classes/rendering_device.h"
 #include "../util/godot/classes/rendering_server.h"
 #include "../util/io/log.h"
 #include "../util/macros.h"
@@ -84,11 +84,49 @@ VoxelEngine::~VoxelEngine() {
 #ifdef VOXEL_ENABLE_GPU
 	_gpu_task_runner.stop();
 #endif
+
+	// Main thread tasks can still be pending, for example if the game quits right after terrains unloaded some
+	// blocks. Flush them explicitly instead of relying on member destruction order, because tasks of one runner can
+	// push tasks into the other (destroying a mesh block in a time-spread task queues a `FreeMeshTask`), which would
+	// crash if that other runner was already destroyed. Since this can go either way, flush both until both are empty.
+	{
+		const unsigned int max_iterations = 100;
+		unsigned int iteration = 0;
+		while (_time_spread_task_runner.get_pending_count() != 0 || _progressive_task_runner.get_pending_count() != 0) {
+			if (iteration == max_iterations) {
+				// Tasks should not keep pushing each other endlessly, that's a bug in the tasks themselves.
+				ZN_PRINT_ERROR(
+						format("Main thread tasks were still pending after {} flushes on shutdown, they might be "
+							   "pushing each other endlessly",
+							   max_iterations)
+				);
+				break;
+			}
+			_time_spread_task_runner.flush();
+			_progressive_task_runner.flush();
+			++iteration;
+		}
+	}
 }
 
 static bool auto_detect_threaded_graphics_resource_building_support() {
 	const ProjectSettings *project = ProjectSettings::get_singleton();
 	ZN_ASSERT_RETURN_V(project != nullptr, false);
+
+#if GODOT_VERSION_MAJOR == 4 && GODOT_VERSION_MINOR <= 7
+	// A headless DisplayServer installs the dummy rasterizer
+	// (DisplayServerHeadless::create_func -> RasterizerDummy::make_current()), whose storage is not
+	// safe for concurrent access from multiple threads. The project's rendering_method/
+	// rendering_driver settings keep reporting their configured values in that case, so they
+	// cannot be used to detect it.
+	// This is a workaround for a Godot issue (the renderer is not thread-safe in headless mode):
+	// https://github.com/godotengine/godot/issues/121949
+	// It can be removed once that is fixed in Godot itself.
+	const DisplayServer *display_server = DisplayServer::get_singleton();
+	if (display_server == nullptr || display_server->get_name() == "headless") {
+		return false;
+	}
+#endif
 
 	const zylann::godot::RenderThreadModel rendering_thread_model = zylann::godot::get_render_thread_model(*project);
 	const zylann::godot::RenderMethod rendering_method = zylann::godot::get_current_rendering_method();
