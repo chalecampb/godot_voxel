@@ -197,6 +197,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_cell_noise_nodes.cpp",
             "tests/voxel/test_plane_envelope_node.cpp",
             "tests/voxel/test_hash_value_noise.cpp",
+            "tests/voxel/test_debug_sample_gpu.cpp",
             "tests/voxel/test_edition_funcs.cpp",
 "tests/voxel/test_gpu_edit_generation.cpp",
             "tests/voxel/test_lod_mesh_update_scheduling.cpp",

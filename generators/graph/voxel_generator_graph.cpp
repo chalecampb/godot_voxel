@@ -20,6 +20,15 @@
 #include "node_type_db.h"
 #include "voxel_graph_function.h"
 
+#ifdef VOXEL_ENABLE_GPU
+#include "../../engine/gpu/compute_shader.h"
+#include "../../engine/gpu/compute_shader_resource.h"
+#include "../../util/godot/classes/rd_sampler_state.h"
+#include "../../util/godot/classes/rd_uniform.h"
+#include "../../util/godot/classes/rendering_device.h"
+#include "../../util/godot/classes/rendering_server.h"
+#endif
+
 #ifdef ZN_GODOT
 #include "../../util/godot/core/callable_mp.h"
 #endif
@@ -2046,6 +2055,231 @@ bool VoxelGeneratorGraph::get_shader_source(ShaderSourceData &out_data) const {
 
 #endif
 
+#ifdef VOXEL_ENABLE_GPU
+
+namespace {
+
+// Writes a shader that runs the generator once per position. Bindings: 0 positions as vec4, 1 results, then one sampler
+// per generator parameter starting at binding 2. Positions are padded to the work group size by the caller.
+String make_debug_sample_glsl(const VoxelGenerator::ShaderSourceData &shader_data, const unsigned int sdf_output_index) {
+	String s;
+	s += "#version 450\n\n";
+	s += "layout (local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n\n";
+	s += "layout (set = 0, binding = 0, std430) restrict readonly buffer Positions {\n\tvec4 values[];\n} u_positions;\n\n";
+	s += "layout (set = 0, binding = 1, std430) restrict writeonly buffer Results {\n\tfloat values[];\n} u_results;\n\n";
+	for (unsigned int i = 0; i < shader_data.parameters.size(); ++i) {
+		const VoxelGenerator::ShaderParameter &p = shader_data.parameters[i];
+		s += String("layout (set = 0, binding = {0}) uniform sampler2D {1};\n").format(varray(2 + i, p.name));
+	}
+	s += "\n";
+	s += shader_data.glsl;
+	s += "\n\nvoid main() {\n";
+	s += "\tconst uint index = gl_GlobalInvocationID.x;\n";
+	s += "\tif (index >= uint(u_positions.values.length())) {\n\t\treturn;\n\t}\n";
+	s += "\tconst vec3 pos = u_positions.values[index].xyz;\n";
+	for (unsigned int i = 0; i < shader_data.outputs.size(); ++i) {
+		s += String("\tfloat v{0};\n").format(varray(i));
+	}
+	s += "\tgenerate(pos";
+	for (unsigned int i = 0; i < shader_data.outputs.size(); ++i) {
+		s += String(", v{0}").format(varray(i));
+	}
+	s += ");\n";
+	s += String("\tu_results.values[index] = v{0};\n}\n").format(varray(sdf_output_index));
+	return s;
+}
+
+void free_rid_if_valid(RenderingDevice &rd, RID rid) {
+	if (rid.is_valid()) {
+		zylann::godot::free_rendering_device_rid(rd, rid);
+	}
+}
+
+// Owns every RID created by one `debug_sample_gpu` call, so that early returns cannot leak them
+class DebugSampleGPUResources {
+public:
+	explicit DebugSampleGPUResources(RenderingDevice &rd) : _rd(rd) {}
+
+	~DebugSampleGPUResources() {
+		free_rid_if_valid(_rd, uniform_set);
+		free_rid_if_valid(_rd, pipeline);
+		free_rid_if_valid(_rd, shader);
+		free_rid_if_valid(_rd, sampler);
+		free_rid_if_valid(_rd, positions);
+		free_rid_if_valid(_rd, results);
+		for (ComputeShaderResourceInternal &texture : textures) {
+			texture.clear(_rd);
+		}
+	}
+
+	RID shader;
+	RID pipeline;
+	RID sampler;
+	RID positions;
+	RID results;
+	RID uniform_set;
+	StdVector<ComputeShaderResourceInternal> textures;
+
+private:
+	RenderingDevice &_rd;
+};
+
+} // namespace
+
+PackedFloat32Array VoxelGeneratorGraph::debug_sample_gpu(const PackedVector3Array &positions) const {
+	ZN_PROFILE_SCOPE();
+	PackedFloat32Array results;
+
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingDevice *rd = rs != nullptr ? rs->get_rendering_device() : nullptr;
+	ERR_FAIL_COND_V_MSG(
+			rd == nullptr,
+			results,
+			"debug_sample_gpu: there is no RenderingDevice (the active renderer does not support compute shaders)."
+	);
+
+	const unsigned int count = positions.size();
+	if (count == 0) {
+		return results;
+	}
+
+	ERR_FAIL_COND_V_MSG(_main_function.is_null(), results, "debug_sample_gpu: the generator has no main function.");
+
+	ShaderSourceData shader_data;
+	ERR_FAIL_COND_V_MSG(
+			!get_shader_source(shader_data),
+			results,
+			"debug_sample_gpu: the graph has no shader source (check it for errors)."
+	);
+
+	int sdf_output_index = -1;
+	for (unsigned int i = 0; i < shader_data.outputs.size(); ++i) {
+		if (shader_data.outputs[i].type == ShaderOutput::TYPE_SDF) {
+			sdf_output_index = static_cast<int>(i);
+		}
+	}
+	ERR_FAIL_COND_V_MSG(sdf_output_index < 0, results, "debug_sample_gpu: the graph has no SDF output.");
+
+	const unsigned int group_size = 64;
+	const unsigned int padded_count = ((count + group_size - 1) / group_size) * group_size;
+
+	DebugSampleGPUResources res(*rd);
+
+	res.shader = load_compute_shader_from_glsl(
+			*rd,
+			make_debug_sample_glsl(shader_data, static_cast<unsigned int>(sdf_output_index)),
+			"zylann.voxel.debug_sample"
+	);
+	ERR_FAIL_COND_V_MSG(!res.shader.is_valid(), results, "debug_sample_gpu: failed to compile the generator shader.");
+
+	res.pipeline = rd->compute_pipeline_create(res.shader);
+	ERR_FAIL_COND_V_MSG(!res.pipeline.is_valid(), results, "debug_sample_gpu: failed to create the compute pipeline.");
+
+	{
+		PackedByteArray positions_bytes;
+		positions_bytes.resize(padded_count * 4 * sizeof(float));
+		float *dst = reinterpret_cast<float *>(positions_bytes.ptrw());
+		for (unsigned int i = 0; i < padded_count; ++i) {
+			const Vector3 p = i < count ? positions[i] : Vector3();
+			dst[i * 4 + 0] = static_cast<float>(p.x);
+			dst[i * 4 + 1] = static_cast<float>(p.y);
+			dst[i * 4 + 2] = static_cast<float>(p.z);
+			dst[i * 4 + 3] = 0.f;
+		}
+		res.positions = rd->storage_buffer_create(static_cast<uint32_t>(positions_bytes.size()), positions_bytes);
+	}
+
+	{
+		PackedByteArray results_bytes;
+		results_bytes.resize(padded_count * sizeof(float));
+		float *dst = reinterpret_cast<float *>(results_bytes.ptrw());
+		for (unsigned int i = 0; i < padded_count; ++i) {
+			dst[i] = 0.f;
+		}
+		res.results = rd->storage_buffer_create(static_cast<uint32_t>(results_bytes.size()), results_bytes);
+	}
+
+	{
+		Ref<RDSamplerState> sampler_state;
+		sampler_state.instantiate();
+		sampler_state->set_mag_filter(RenderingDevice::SAMPLER_FILTER_LINEAR);
+		sampler_state->set_min_filter(RenderingDevice::SAMPLER_FILTER_LINEAR);
+		res.sampler = zylann::godot::sampler_create(*rd, **sampler_state);
+	}
+
+	Array uniforms;
+	{
+		Ref<RDUniform> u;
+		u.instantiate();
+		u->set_binding(0);
+		u->set_uniform_type(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER);
+		u->add_id(res.positions);
+		uniforms.append(u);
+	}
+	{
+		Ref<RDUniform> u;
+		u.instantiate();
+		u->set_binding(1);
+		u->set_uniform_type(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER);
+		u->add_id(res.results);
+		uniforms.append(u);
+	}
+	for (unsigned int i = 0; i < shader_data.parameters.size(); ++i) {
+		const VoxelGenerator::ShaderParameter &p = shader_data.parameters[i];
+		ERR_FAIL_COND_V_MSG(p.resource == nullptr, results, "debug_sample_gpu: a generator parameter is missing.");
+
+		res.textures.push_back(p.resource->create_texture_copy(*rd));
+		const ComputeShaderResourceInternal &texture = res.textures.back();
+		ERR_FAIL_COND_V_MSG(
+				!texture.rid.is_valid(),
+				results,
+				"debug_sample_gpu: a generator parameter is not a texture, which this sampler cannot bind."
+		);
+
+		Ref<RDUniform> u;
+		u.instantiate();
+		u->set_binding(2 + i);
+		u->set_uniform_type(RenderingDevice::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE);
+		u->add_id(res.sampler);
+		u->add_id(texture.rid);
+		uniforms.append(u);
+	}
+
+	res.uniform_set = zylann::godot::uniform_set_create(*rd, uniforms, res.shader, 0);
+	ERR_FAIL_COND_V_MSG(!res.uniform_set.is_valid(), results, "debug_sample_gpu: failed to create the uniform set.");
+
+	const int compute_list_id = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(compute_list_id, res.pipeline);
+	rd->compute_list_bind_uniform_set(compute_list_id, res.uniform_set, 0);
+	rd->compute_list_dispatch(compute_list_id, padded_count / group_size, 1, 1);
+	rd->compute_list_end();
+
+	// On the main device this flushes the recorded work and waits for it to finish
+	const PackedByteArray downloaded = rd->buffer_get_data(res.results);
+	ERR_FAIL_COND_V_MSG(
+			downloaded.size() < static_cast<int>(count * sizeof(float)),
+			results,
+			"debug_sample_gpu: the GPU returned fewer results than expected."
+	);
+
+	results.resize(count);
+	const float *src = reinterpret_cast<const float *>(downloaded.ptr());
+	float *dst = results.ptrw();
+	for (unsigned int i = 0; i < count; ++i) {
+		dst[i] = src[i];
+	}
+	return results;
+}
+
+#else
+
+PackedFloat32Array VoxelGeneratorGraph::debug_sample_gpu(const PackedVector3Array &positions) const {
+	(void)positions;
+	ERR_FAIL_V_MSG(PackedFloat32Array(), "debug_sample_gpu: this build has no GPU support.");
+}
+
+#endif
+
 VoxelSingleValue VoxelGeneratorGraph::generate_single(Vector3i position, unsigned int channel) {
 	// This is very slow when used multiple times, so if possible prefer using bulk queries
 
@@ -2516,6 +2750,7 @@ void VoxelGeneratorGraph::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("clear"), &Self::clear);
 	ClassDB::bind_method(D_METHOD("get_main_function"), &Self::get_main_function);
+	ClassDB::bind_method(D_METHOD("debug_sample_gpu", "positions"), &Self::debug_sample_gpu);
 
 	ClassDB::bind_method(D_METHOD("set_sdf_clip_threshold", "threshold"), &Self::set_sdf_clip_threshold);
 	ClassDB::bind_method(D_METHOD("get_sdf_clip_threshold"), &Self::get_sdf_clip_threshold);
