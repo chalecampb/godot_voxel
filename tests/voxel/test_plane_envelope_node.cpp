@@ -294,11 +294,16 @@ void test_plane_envelope_rejects_invalid_params() {
 
 // Requirements: WRLD-36
 void test_plane_envelope_shader_rejects_zero_planes() {
-	// planes_per_peak 0 with non-empty peaks would index past the plane data in the shader path. Compilation refuses it
-	// before any shader generation runs; get_shader_source gates on a successful compile.
+	// planes_per_peak 0 with non-empty peaks would index past the plane data in the shader path. Compilation refuses it.
 	uint32_t n_node;
 	Ref<VoxelGeneratorGraph> generator = make_plane_graph(flatten_peaks(TWO_PEAKS), 0, 0.1f, 0, n_node);
 	ZN_TEST_ASSERT(!generator->compile(true).success);
+#ifdef VOXEL_ENABLE_GPU
+	// Shader generation does not gate on compile(), so this exercises the shader-path guard directly
+	const VoxelGraphFunction::ShaderResult shader_res = generator->get_main_function()->get_shader_source();
+	ZN_TEST_ASSERT(!shader_res.compilation.success);
+	ZN_TEST_ASSERT(shader_res.compilation.message.find("PlaneEnvelope2D") != -1);
+#endif
 }
 
 // Requirements: WRLD-36
