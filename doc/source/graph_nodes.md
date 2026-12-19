@@ -1,8 +1,6 @@
 # VoxelGeneratorGraph nodes
 
-This page lists all nodes that can be used in [VoxelGeneratorGraph](api/VoxelGeneratorGraph.md) and [VoxelGraphFunction](api/VoxelGraphFunction.md).
-
-## Input
+This page lists all nodes that can be used in [VoxelGeneratorGraph](api/VoxelGeneratorGraph.md) and [VoxelGraphFunction](api/VoxelGraphFunction.md).## Input
 
 ### CustomInput
 
@@ -42,15 +40,15 @@ Inputs: `x`
 Outputs: `out`
 Parameters: `curve`
 
-Returns the value of a custom `curve` at coordinate `x`, where `x` is in the range `[0..1]`. The `curve` is specified with a [Curve](https://docs.godotengine.org/en/stable/classes/class_curve.html) resource.
+Returns the value of a custom `curve` at coordinate `x`, where `x` is in the range specified by its domain properties (in Godot 4.3 and earlier, it is in `[0..1]`). The `curve` is specified with a [Curve](https://docs.godotengine.org/en/stable/classes/class_curve.html) resource.
 
 ### Image
 
 Inputs: `x`, `y`
 Outputs: `out`
-Parameters: `image`
+Parameters: `image`, `filter`
 
-Returns the value of the red channel of an image at coordinates `(x, y)`, where `x` and `y` are in pixels and the return value is in the range `[0..1]` (or more if the image has an HDR format). If coordinates are outside the image, they will be wrapped around. No filtering is performed. The image must have an uncompressed format.
+Returns the value of the red channel of an image at coordinates `(x, y)`, where `x` and `y` are in pixels and the return value is in the range `[0..1]` (or more if the image has an HDR format). If coordinates are outside the image, they will be wrapped around. The image must have an uncompressed format.
 
 ## Math
 
@@ -75,6 +73,7 @@ Outputs: `out`
 Parameters: `min`, `max`
 
 If `x` is lower than `min`, returns `min`. If `x` is higher than `max`, returns `max`. Otherwise, returns `x`.
+
 This node is an alternative to `Clamp`, used internally as an optimization if `min` and `max` are constant.
 
 ### Expression
@@ -83,7 +82,9 @@ Outputs: `out`
 Parameters: `expression`
 
 Evaluates a math expression. Variable names can be written as inputs of the node. Some functions can be used, but they must be supported graph nodes in the first place, as the expression will be converted to nodes internally.
+
 Available functions:
+
 ```
 sin(x)
 floor(x)
@@ -162,7 +163,7 @@ Inputs: `a`, `b`, `t`
 Outputs: `out`
 Parameters: `threshold`
 
-If `t` is lower than `threshold`, returns `a`. Otherwise, returns `b`. 
+If `t` is lower than `threshold`, returns `a`. Otherwise, returns `b`.
 
 ### Sin
 
@@ -185,6 +186,7 @@ Inputs: `x`
 Outputs: `out`
 
 Returns the square root of `x`.
+
 Note: unlike classic square root, if `x` is negative, this function returns `0` instead of `NaN`.
 
 ### Stepify
@@ -200,6 +202,7 @@ Inputs: `x`, `length`
 Outputs: `out`
 
 Wraps `x` between `0` and `length`, similar to GDScript's function `wrapf(x, 0, max)`.
+
 Note: if `length` is 0, this node will return `NaN`. If it happens, it should not crash, but results will be messed up.
 
 ## Misc
@@ -250,6 +253,7 @@ Outputs: `out`
 Parameters: `noise`
 
 Returns computation of 2D noise at coordinates `(x, y)` using the FastNoiseLite library. The `noise` parameter is specified with an instance of the [ZN_FastNoiseLite](api/ZN_FastNoiseLite.md) resource.
+
 Note: this node might be a little faster than `Noise2D`.
 
 ### FastNoise2_2D
@@ -275,6 +279,7 @@ Outputs: `out`
 Parameters: `noise`
 
 Returns computation of 3D noise at coordinates `(x, y, z)` using the FastNoiseLite library. The `noise` parameter is specified with an instance of the [ZN_FastNoiseLite](api/ZN_FastNoiseLite.md) resource.
+
 Note: this node might be a little faster than `Noise3D`.
 
 ### FastNoiseGradient2D
@@ -300,6 +305,20 @@ Outputs: `out`
 Parameters: `noise`
 
 Returns 2D noise at coordinates `(x, y)` using one of the [Noise](https://docs.godotengine.org/en/stable/classes/class_noise.html) subclasses provided by Godot.
+
+### HashValueNoise2D
+
+Inputs: `x`, `y`
+Outputs: `value`, `dx`, `dy`
+
+Returns value noise at `(x, y)` on an integer lattice whose values come from an integer hash. Lattice values are bit-identical on every processor and graphics device; interpolated results are floating point and may differ slightly between devices. Also outputs the partial derivatives `dx` and `dy` of `value`. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
+
+### Hash2D
+
+Inputs: `x`, `y`
+Outputs: `value`
+
+Returns the integer lattice hash at `(x, y)` without interpolation: the input is quantised to a 1/16 grid and hashed, so non-integer inputs hash to the cell they fall in. Lattice values are bit-identical on every processor and graphics device. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
 
 ### Noise3D
 
@@ -340,6 +359,7 @@ Inputs: `a`, `b`
 Outputs: `out`
 
 Returns the result of `a / b`.
+
 Note: dividing by zero outputs NaN. It should not cause crashes, but will likely mess up results. Consider using Multiply when possible.
 
 ### Multiply

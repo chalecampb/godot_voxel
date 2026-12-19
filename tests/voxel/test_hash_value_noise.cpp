@@ -3,6 +3,7 @@
 #include "../../generators/graph/voxel_generator_graph.h"
 #include "../../util/math/interval.h"
 #include "../../util/testing/test_macros.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -35,7 +36,11 @@ void reference_corner_range(float x0, float x1, float y0, float y1, float &out_m
 	}
 }
 
-// Builds X + 0.25 and Y feeding HashValueNoise2D, with the selected output port going to OutputSDF.
+// Offsets of the graph inputs, so that samples are not on lattice lines and the derivatives are not zero
+const float GRAPH_X_OFFSET = 0.25f;
+const float GRAPH_Y_OFFSET = 0.375f;
+
+// Builds X + 0.25 and Y + 0.375 feeding HashValueNoise2D, with the selected output port going to OutputSDF.
 Ref<VoxelGeneratorGraph> make_graph(int port, uint32_t &out_noise_node) {
 	Ref<VoxelGeneratorGraph> generator;
 	generator.instantiate();
@@ -44,14 +49,17 @@ Ref<VoxelGeneratorGraph> make_graph(int port, uint32_t &out_noise_node) {
 
 	const uint32_t n_x = g->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
 	const uint32_t n_y = g->create_node(VoxelGraphFunction::NODE_INPUT_Y, Vector2());
-	const uint32_t n_add = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	const uint32_t n_x_add = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	const uint32_t n_y_add = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
 	out_noise_node = g->create_node(VoxelGraphFunction::NODE_HASH_VALUE_NOISE_2D, Vector2());
 	const uint32_t n_out = g->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
 
-	g->set_node_default_input(n_add, 1, 0.25f);
-	g->add_connection(n_x, 0, n_add, 0);
-	g->add_connection(n_add, 0, out_noise_node, 0);
-	g->add_connection(n_y, 0, out_noise_node, 1);
+	g->set_node_default_input(n_x_add, 1, GRAPH_X_OFFSET);
+	g->set_node_default_input(n_y_add, 1, GRAPH_Y_OFFSET);
+	g->add_connection(n_x, 0, n_x_add, 0);
+	g->add_connection(n_y, 0, n_y_add, 0);
+	g->add_connection(n_x_add, 0, out_noise_node, 0);
+	g->add_connection(n_y_add, 0, out_noise_node, 1);
 	g->add_connection(out_noise_node, port, n_out, 0);
 	return generator;
 }
@@ -144,6 +152,36 @@ void test_hash_value_noise_corner_range() {
 		ZN_TEST_ASSERT(out_max == 1.f);
 		ZN_TEST_ASSERT(out_deriv_bound == 1.5f);
 	}
+	// Coordinates at and beyond 2^24, where float steps of 1 stop advancing: must terminate with the full range
+	{
+		const float big = 16777216.f; // 2^24
+		const float cases[][4] = { { big, big, 0.f, 0.f }, { 0.f, 0.f, big, big }, { big, big + 2.f, big, big },
+								   { -big * 2.f, -big * 2.f, 0.f, 1.f } };
+		for (const auto &c : cases) {
+			float out_min;
+			float out_max;
+			float out_deriv_bound;
+			pg::hash_value_noise_range(c[0], c[1], c[2], c[3], out_min, out_max, out_deriv_bound);
+			ZN_TEST_ASSERT(out_min == 0.f);
+			ZN_TEST_ASSERT(out_max == 1.f);
+			ZN_TEST_ASSERT(out_deriv_bound == 1.5f);
+		}
+	}
+	// Just below 2^24 the corner range is still computed, and it must contain the corner values
+	{
+		const float x = 16777215.f; // 2^24 - 1, the corners are 2^24 - 1 and 2^24
+		float out_min;
+		float out_max;
+		float out_deriv_bound;
+		pg::hash_value_noise_range(x, x, 0.f, 0.f, out_min, out_max, out_deriv_bound);
+		const float v0 = hash_integer_reference(x, 0.f);
+		const float v1 = hash_integer_reference(x + 1.f, 0.f);
+		const float v2 = hash_integer_reference(x, 1.f);
+		const float v3 = hash_integer_reference(x + 1.f, 1.f);
+		ZN_TEST_ASSERT(out_min <= std::min(std::min(v0, v1), std::min(v2, v3)));
+		ZN_TEST_ASSERT(out_max >= std::max(std::max(v0, v1), std::max(v2, v3)));
+		ZN_TEST_ASSERT(out_min >= 0.f && out_max <= 1.f);
+	}
 	// Non-finite bounds: falls back to the full range
 	{
 		float out_min;
@@ -169,7 +207,7 @@ void test_hash_value_noise_graph_evaluates_outputs() {
 			float value;
 			float dx;
 			float dy;
-			pg::hash_value_noise_2d(float(p.x) + 0.25f, float(p.y), value, dx, dy);
+			pg::hash_value_noise_2d(float(p.x) + GRAPH_X_OFFSET, float(p.y) + GRAPH_Y_OFFSET, value, dx, dy);
 			const float expected = port == 0 ? value : (port == 1 ? dx : dy);
 			const float actual = generator->generate_single(p, VoxelBuffer::CHANNEL_SDF).f;
 			ZN_TEST_ASSERT(std::abs(actual - expected) < 1e-6f);

@@ -65,22 +65,28 @@ inline void hash_value_noise_range(
 	out_max = 1.f;
 	out_deriv_bound = 1.5f;
 
-	if (!(std::isfinite(x0) && std::isfinite(x1) && std::isfinite(y0) && std::isfinite(y1)) || x0 > x1 || y0 > y1) {
+	// Beyond 2^24, float steps of 1 no longer advance and corner coordinates are no longer exact, so use the full range
+	constexpr float MAX_EXACT_COORDINATE = 16777216.f;
+	if (!(std::isfinite(x0) && std::isfinite(x1) && std::isfinite(y0) && std::isfinite(y1)) || x0 > x1 || y0 > y1 ||
+			std::abs(x0) >= MAX_EXACT_COORDINATE || std::abs(x1) >= MAX_EXACT_COORDINATE ||
+			std::abs(y0) >= MAX_EXACT_COORDINATE || std::abs(y1) >= MAX_EXACT_COORDINATE) {
 		return;
 	}
-	const float cx0 = std::floor(x0);
-	const float cx1 = std::floor(x1) + 1.f;
-	const float cy0 = std::floor(y0);
-	const float cy1 = std::floor(y1) + 1.f;
-	if (cx1 - cx0 > MAX_CORNERS_PER_AXIS || cy1 - cy0 > MAX_CORNERS_PER_AXIS) {
+	// Corner counts use integers, so the loops always terminate
+	const int64_t ix0 = static_cast<int64_t>(std::floor(x0));
+	const int64_t ix1 = static_cast<int64_t>(std::floor(x1)) + 1;
+	const int64_t iy0 = static_cast<int64_t>(std::floor(y0));
+	const int64_t iy1 = static_cast<int64_t>(std::floor(y1)) + 1;
+	if (ix1 - ix0 > static_cast<int64_t>(MAX_CORNERS_PER_AXIS) ||
+			iy1 - iy0 > static_cast<int64_t>(MAX_CORNERS_PER_AXIS)) {
 		return;
 	}
 
 	float corner_min = 1.f;
 	float corner_max = 0.f;
-	for (float j = cy0; j <= cy1; j += 1.f) {
-		for (float i = cx0; i <= cx1; i += 1.f) {
-			const float v = hash_value_noise_lattice(i, j);
+	for (int64_t j = iy0; j <= iy1; ++j) {
+		for (int64_t i = ix0; i <= ix1; ++i) {
+			const float v = hash_value_noise_lattice(static_cast<float>(i), static_cast<float>(j));
 			corner_min = v < corner_min ? v : corner_min;
 			corner_max = v > corner_max ? v : corner_max;
 		}
