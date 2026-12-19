@@ -1,5 +1,6 @@
 #include "test_cached_2d.h"
 #include "../../generators/graph/cached_2d_field.h"
+#include "../../generators/graph/voxel_generator_graph.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/math/interval.h"
 #include "../../util/testing/test_macros.h"
@@ -294,6 +295,431 @@ void test_cached_2d_field_non_finite_inputs() {
 	sample_points(field, xs, zs, out);
 	for (float v : out) {
 		ZN_TEST_ASSERT(std::isfinite(v));
+	}
+}
+
+namespace {
+
+// Function f(x, z) = x * x + z * factor, with inputs [X, Z] and output SDF.
+Ref<VoxelGraphFunction> make_quadratic_function(float z_factor, uint32_t &out_z_factor_node) {
+	Ref<VoxelGraphFunction> f;
+	f.instantiate();
+	const uint32_t n_x = f->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_z = f->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t n_xx = f->create_node(VoxelGraphFunction::NODE_MULTIPLY, Vector2());
+	out_z_factor_node = f->create_node(VoxelGraphFunction::NODE_MULTIPLY, Vector2());
+	const uint32_t n_add = f->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	const uint32_t n_out = f->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	f->add_connection(n_x, 0, n_xx, 0);
+	f->add_connection(n_x, 0, n_xx, 1);
+	f->set_node_default_input(out_z_factor_node, 1, z_factor);
+	f->add_connection(n_z, 0, out_z_factor_node, 0);
+	f->add_connection(n_xx, 0, n_add, 0);
+	f->add_connection(out_z_factor_node, 0, n_add, 1);
+	f->add_connection(n_add, 0, n_out, 0);
+	f->auto_pick_inputs_and_outputs();
+	return f;
+}
+
+// Main graph: X and Z feed a Cached2D node running `inner`, whose output goes to SDF.
+Ref<VoxelGeneratorGraph> make_cached_generator(
+		Ref<VoxelGraphFunction> inner,
+		float spacing,
+		int max_tiles,
+		uint32_t &out_cached_node
+) {
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	Ref<VoxelGraphFunction> g = generator->get_main_function();
+	const uint32_t n_x = g->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_z = g->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	out_cached_node = g->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
+	const uint32_t n_out = g->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	g->set_node_param(out_cached_node, 0, inner);
+	g->set_node_param(out_cached_node, 1, spacing);
+	g->set_node_param(out_cached_node, 2, max_tiles);
+	g->add_connection(n_x, 0, out_cached_node, 0);
+	g->add_connection(n_z, 0, out_cached_node, 1);
+	g->add_connection(out_cached_node, 0, n_out, 0);
+	return generator;
+}
+
+float sample_generator(VoxelGeneratorGraph &generator, float x, float z) {
+	const float xs[1] = { x };
+	const float ys[1] = { 0.f };
+	const float zs[1] = { z };
+	float out[1] = { 0.f };
+	generator.generate_series(
+			Span<const float>(xs, 1),
+			Span<const float>(ys, 1),
+			Span<const float>(zs, 1),
+			VoxelBuffer::CHANNEL_SDF,
+			Span<float>(out, 1),
+			Vector3f(-64.f, -1.f, -64.f),
+			Vector3f(64.f, 1.f, 64.f)
+	);
+	return out[0];
+}
+
+void check_compile_error(VoxelGeneratorGraph &generator, uint32_t node_id, const char *expected_message) {
+	const CompilationResult result = generator.compile(true);
+	ZN_TEST_ASSERT(!result.success);
+	ZN_TEST_ASSERT(result.node_id == int(node_id));
+	ZN_TEST_ASSERT(result.message.find(expected_message) != -1);
+}
+
+} // namespace
+
+// Requirements: WRLD-36
+void test_cached_2d_node_exact_at_lattice_points() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+	uint32_t cached_node;
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 1.f, 65536, cached_node);
+	CompilationResult result = generator->compile(true);
+	ZN_TEST_ASSERT(result.success);
+
+	for (int z = -4; z <= 4; ++z) {
+		for (int x = -4; x <= 4; ++x) {
+			const float expected = float(x) * float(x) + 3.f * float(z);
+			ZN_TEST_ASSERT(sample_generator(**generator, float(x), float(z)) == expected);
+		}
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_interpolates_between_nodes() {
+	const float spacing = 0.5f;
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+	uint32_t cached_node;
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, spacing, 65536, cached_node);
+	CompilationResult result = generator->compile(true);
+	ZN_TEST_ASSERT(result.success);
+
+	const float samples[][2] = { { 0.25f, 0.75f }, { -0.25f, 0.1f }, { 1.3f, -2.7f }, { -3.9f, -0.6f } };
+	for (const auto &p : samples) {
+		const float expected = reference_bilinear(p[0], p[1], spacing);
+		const float actual = sample_generator(**generator, p[0], p[1]);
+		ZN_TEST_ASSERT(std::abs(actual - expected) <= 1e-5f * (1.f + std::abs(expected)));
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_rejects_invalid_setup() {
+	uint32_t z_factor_node;
+	uint32_t cached_node;
+	const char *const shape_message = "must have inputs [InputX, InputZ] and exactly one output";
+
+	// Null function: the generic compiler rejects null object parameters before compile_func runs
+	{
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(Ref<VoxelGraphFunction>(), 0.5f, 65536, cached_node);
+		check_compile_error(**generator, cached_node, "does not inherit Resource");
+	}
+	// Spacing must be finite and above 0
+	{
+		Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.f, 65536, cached_node);
+		check_compile_error(**generator, cached_node, "spacing must be a finite number above 0");
+	}
+	// max_tiles must be at least 16
+	{
+		Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 8, cached_node);
+		check_compile_error(**generator, cached_node, "max_tiles must be at least 16");
+	}
+	// Inputs in the wrong order
+	{
+		Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+		StdVector<VoxelGraphFunction::Port> ins;
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_Z, ""));
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_X, ""));
+		StdVector<VoxelGraphFunction::Port> outs;
+		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
+		inner->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 2), Span<const VoxelGraphFunction::Port>(outs.data(), 1));
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		check_compile_error(**generator, cached_node, shape_message);
+	}
+	// Two outputs
+	{
+		Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+		StdVector<VoxelGraphFunction::Port> ins;
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_X, ""));
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_Z, ""));
+		StdVector<VoxelGraphFunction::Port> outs;
+		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
+		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_TYPE, ""));
+		inner->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 2), Span<const VoxelGraphFunction::Port>(outs.data(), 2));
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		check_compile_error(**generator, cached_node, shape_message);
+	}
+	// Three inputs
+	{
+		Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+		StdVector<VoxelGraphFunction::Port> ins;
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_X, ""));
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_Z, ""));
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_Y, ""));
+		StdVector<VoxelGraphFunction::Port> outs;
+		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
+		inner->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 3), Span<const VoxelGraphFunction::Port>(outs.data(), 1));
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		check_compile_error(**generator, cached_node, shape_message);
+	}
+	// InputY used inside the function
+	{
+		Ref<VoxelGraphFunction> inner;
+		inner.instantiate();
+		const uint32_t n_x = inner->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+		const uint32_t n_z = inner->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+		const uint32_t n_y = inner->create_node(VoxelGraphFunction::NODE_INPUT_Y, Vector2());
+		const uint32_t n_out = inner->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+		(void)n_x;
+		(void)n_z;
+		inner->add_connection(n_y, 0, n_out, 0);
+		StdVector<VoxelGraphFunction::Port> ins;
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_X, ""));
+		ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_Z, ""));
+		StdVector<VoxelGraphFunction::Port> outs;
+		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
+		inner->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 2), Span<const VoxelGraphFunction::Port>(outs.data(), 1));
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		check_compile_error(**generator, cached_node, "only InputX and InputZ may be used");
+	}
+	// Nested Cached2D
+	{
+		Ref<VoxelGraphFunction> quad = make_quadratic_function(3.f, z_factor_node);
+		Ref<VoxelGraphFunction> inner;
+		inner.instantiate();
+		const uint32_t n_x = inner->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+		const uint32_t n_z = inner->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+		const uint32_t n_c = inner->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
+		const uint32_t n_out = inner->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+		inner->set_node_param(n_c, 0, quad);
+		inner->set_node_param(n_c, 1, 0.5f);
+		inner->set_node_param(n_c, 2, 65536);
+		inner->add_connection(n_x, 0, n_c, 0);
+		inner->add_connection(n_z, 0, n_c, 1);
+		inner->add_connection(n_c, 0, n_out, 0);
+		inner->auto_pick_inputs_and_outputs();
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		check_compile_error(**generator, cached_node, "nested Cached2D is not supported");
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_reports_inner_compile_error() {
+	// Powi with a negative power fails to compile inside the function
+	Ref<VoxelGraphFunction> inner;
+	inner.instantiate();
+	const uint32_t n_x = inner->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_z = inner->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t n_powi = inner->create_node(VoxelGraphFunction::NODE_POWI, Vector2());
+	const uint32_t n_out = inner->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	inner->set_node_param(n_powi, 0, -1);
+	inner->add_connection(n_x, 0, n_powi, 0);
+	inner->add_connection(n_powi, 0, n_out, 0);
+	(void)n_z;
+	inner->auto_pick_inputs_and_outputs();
+
+	uint32_t cached_node;
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+	const CompilationResult result = generator->compile(true);
+	ZN_TEST_ASSERT(!result.success);
+	ZN_TEST_ASSERT(result.node_id == int(cached_node));
+	ZN_TEST_ASSERT(result.message.find("Cached2D subgraph:") != -1);
+	ZN_TEST_ASSERT(result.message.find("Power cannot be negative") != -1);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_recompile_applies_function_edit() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+	uint32_t cached_node;
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 1.f, 65536, cached_node);
+	ZN_TEST_ASSERT(generator->compile(true).success);
+	ZN_TEST_ASSERT(sample_generator(**generator, 2.f, 3.f) == 13.f);
+
+	// Editing the function does not change values until the graph is compiled again
+	inner->set_node_default_input(z_factor_node, 1, 5.f);
+	ZN_TEST_ASSERT(sample_generator(**generator, 2.f, 3.f) == 13.f);
+
+	ZN_TEST_ASSERT(generator->compile(true).success);
+	ZN_TEST_ASSERT(sample_generator(**generator, 2.f, 3.f) == 19.f);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_rejects_cycles() {
+	// A function that uses itself
+	{
+		Ref<VoxelGraphFunction> f;
+		f.instantiate();
+		const uint32_t n = f->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
+		f->set_node_param(n, 0, f);
+		Ref<Resource> param = f->get_node_param(n, 0);
+		ZN_TEST_ASSERT(param.is_null());
+	}
+	// Indirect: A uses B, then B tries to use A
+	{
+		Ref<VoxelGraphFunction> a;
+		a.instantiate();
+		Ref<VoxelGraphFunction> b;
+		b.instantiate();
+		const uint32_t n_a = a->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
+		a->set_node_param(n_a, 0, b);
+		const uint32_t n_b = b->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
+		b->set_node_param(n_b, 0, a);
+		Ref<Resource> param = b->get_node_param(n_b, 0);
+		ZN_TEST_ASSERT(param.is_null());
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_save_load() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+	uint32_t cached_node;
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+	ZN_TEST_ASSERT(generator->compile(true).success);
+
+	Ref<VoxelGeneratorGraph> loaded;
+	loaded.instantiate();
+	ZN_TEST_ASSERT(loaded->get_main_function()->load_graph_from_variant_data(
+			generator->get_main_function()->get_graph_as_variant_data()
+	));
+	ZN_TEST_ASSERT(loaded->compile(true).success);
+
+	const float samples[][2] = { { 0.25f, 0.75f }, { -3.1f, 2.2f }, { 4.f, -4.f } };
+	for (const auto &p : samples) {
+		ZN_TEST_ASSERT(sample_generator(**loaded, p[0], p[1]) == sample_generator(**generator, p[0], p[1]));
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_range_is_sound() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+	uint32_t cached_node;
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+	ZN_TEST_ASSERT(generator->compile(true).success);
+
+	// Small box: node range. Huge box: falls back to the analysis of the inner function.
+	const Vector3i boxes[][2] = { { Vector3i(-8, 0, -8), Vector3i(8, 1, 8) },
+								  { Vector3i(-1000, 0, -1000), Vector3i(1000, 1, 1000) } };
+	for (const auto &box : boxes) {
+		generator->debug_analyze_range(box[0], box[1], true);
+		uint32_t addr;
+		ZN_TEST_ASSERT(generator->try_get_output_port_address(ProgramGraph::PortLocation{ cached_node, 0 }, addr));
+		const math::Interval range = generator->get_last_state_from_current_thread().get_range(addr);
+		for (float z = float(box[0].z); z <= float(box[1].z); z += 0.37f) {
+			for (float x = float(box[0].x); x <= float(box[1].x); x += 0.41f) {
+				ZN_TEST_ASSERT(range.contains(sample_generator(**generator, x, z)));
+			}
+		}
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_multiple_and_constant() {
+	// First node: quadratic function. Second node: constant function.
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> quad = make_quadratic_function(3.f, z_factor_node);
+
+	Ref<VoxelGraphFunction> constant;
+	constant.instantiate();
+	const uint32_t c_x = constant->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t c_z = constant->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t c_const = constant->create_node(VoxelGraphFunction::NODE_CONSTANT, Vector2());
+	const uint32_t c_out = constant->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	constant->set_node_param(c_const, 0, 2.5f);
+	constant->add_connection(c_const, 0, c_out, 0);
+	(void)c_x;
+	(void)c_z;
+	StdVector<VoxelGraphFunction::Port> ins;
+	ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_X, ""));
+	ins.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_INPUT_Z, ""));
+	StdVector<VoxelGraphFunction::Port> outs;
+	outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
+	constant->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 2), Span<const VoxelGraphFunction::Port>(outs.data(), 1));
+
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	Ref<VoxelGraphFunction> g = generator->get_main_function();
+	const uint32_t n_x = g->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_z = g->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t n_c1 = g->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
+	const uint32_t n_c2 = g->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
+	const uint32_t n_add = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	const uint32_t n_out = g->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	g->set_node_param(n_c1, 0, quad);
+	g->set_node_param(n_c1, 1, 1.f);
+	g->set_node_param(n_c2, 0, constant);
+	g->set_node_param(n_c2, 1, 0.5f);
+	g->add_connection(n_x, 0, n_c1, 0);
+	g->add_connection(n_z, 0, n_c1, 1);
+	g->add_connection(n_x, 0, n_c2, 0);
+	g->add_connection(n_z, 0, n_c2, 1);
+	g->add_connection(n_c1, 0, n_add, 0);
+	g->add_connection(n_c2, 0, n_add, 1);
+	g->add_connection(n_add, 0, n_out, 0);
+
+	ZN_TEST_ASSERT(generator->compile(true).success);
+	// The quadratic node has spacing 1, so these samples are lattice points where its value is exact
+	const float samples[][2] = { { 2.f, 3.f }, { -1.f, 0.f }, { 0.f, -2.f } };
+	for (const auto &p : samples) {
+		const float expected = test_function(p[0], p[1]) + 2.5f;
+		ZN_TEST_ASSERT(std::abs(sample_generator(**generator, p[0], p[1]) - expected) < 1e-5f);
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_block_order_independent() {
+	const float spacing = 0.5f;
+	uint32_t z_factor_node_a;
+	uint32_t z_factor_node_b;
+	Ref<VoxelGraphFunction> inner_a = make_quadratic_function(3.f, z_factor_node_a);
+	Ref<VoxelGraphFunction> inner_b = make_quadratic_function(3.f, z_factor_node_b);
+	uint32_t cached_a;
+	uint32_t cached_b;
+	Ref<VoxelGeneratorGraph> forward = make_cached_generator(inner_a, spacing, 65536, cached_a);
+	Ref<VoxelGeneratorGraph> reversed = make_cached_generator(inner_b, spacing, 65536, cached_b);
+	ZN_TEST_ASSERT(forward->compile(true).success);
+	ZN_TEST_ASSERT(reversed->compile(true).success);
+
+	const unsigned int count = 300;
+	StdVector<float> xs;
+	StdVector<float> zs;
+	for (unsigned int i = 0; i < count; ++i) {
+		xs.push_back(0.37f * float(i) - 40.f);
+		zs.push_back(-0.23f * float(i) + 17.f);
+	}
+	StdVector<float> out_forward(count);
+	StdVector<float> out_reversed(count);
+	const Vector3f min_pos(-64.f, -1.f, -64.f);
+	const Vector3f max_pos(64.f, 1.f, 64.f);
+	const StdVector<float> ys(count, 0.f);
+	forward->generate_series(
+			Span<const float>(xs.data(), count),
+			Span<const float>(ys.data(), count),
+			Span<const float>(zs.data(), count),
+			VoxelBuffer::CHANNEL_SDF,
+			Span<float>(out_forward.data(), count),
+			min_pos,
+			max_pos
+	);
+	StdVector<float> rx(xs.rbegin(), xs.rend());
+	StdVector<float> rz(zs.rbegin(), zs.rend());
+	reversed->generate_series(
+			Span<const float>(rx.data(), count),
+			Span<const float>(ys.data(), count),
+			Span<const float>(rz.data(), count),
+			VoxelBuffer::CHANNEL_SDF,
+			Span<float>(out_reversed.data(), count),
+			min_pos,
+			max_pos
+	);
+	for (unsigned int i = 0; i < count; ++i) {
+		ZN_TEST_ASSERT(out_forward[i] == out_reversed[count - 1 - i]);
 	}
 }
 

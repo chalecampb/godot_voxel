@@ -3,6 +3,7 @@
 #include "../../util/macros.h"
 #include "../../util/string/format.h"
 #include "image_range_grid.h"
+#include "nodes/cached_2d.h"
 #include "nodes/curve.h"
 #include "nodes/eroded_terrain_height.h"
 #include "nodes/image.h"
@@ -73,6 +74,7 @@ NodeTypeDB::NodeTypeDB() {
 	// SUGG the program could be a list of pointers to polymorphic heap-allocated classes...
 	// but I find that the data struct approach is kinda convenient too?
 
+	register_cached_2d_nodes(types);
 	register_curve_node(types);
 	register_image_nodes(types);
 	register_input_nodes(types);

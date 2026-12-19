@@ -104,6 +104,8 @@ public:
 		NODE_HASH_VALUE_NOISE_2D,
 		// Integer lattice hash at the input point without interpolation (WRLD-33)
 		NODE_HASH_2D,
+		// Evaluates a 2D function through a lazily filled lattice cache (WRLD-36)
+		NODE_CACHED_2D,
 
 	// Optional features down (to avoid diffs in docs when building both versions)
 	// Keep in mind this enum's values should not be used in persistent context (saves)

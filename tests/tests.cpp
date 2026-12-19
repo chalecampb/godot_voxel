@@ -134,6 +134,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_cached_2d_field_threads);
 	VOXEL_TEST(test_cached_2d_field_node_range);
 	VOXEL_TEST(test_cached_2d_field_non_finite_inputs);
+	VOXEL_TEST(test_cached_2d_node_exact_at_lattice_points);
+	VOXEL_TEST(test_cached_2d_node_interpolates_between_nodes);
+	VOXEL_TEST(test_cached_2d_node_rejects_invalid_setup);
+	VOXEL_TEST(test_cached_2d_node_reports_inner_compile_error);
+	VOXEL_TEST(test_cached_2d_node_recompile_applies_function_edit);
+	VOXEL_TEST(test_cached_2d_node_rejects_cycles);
+	VOXEL_TEST(test_cached_2d_node_save_load);
+	VOXEL_TEST(test_cached_2d_node_range_is_sound);
+	VOXEL_TEST(test_cached_2d_node_multiple_and_constant);
+	VOXEL_TEST(test_cached_2d_node_block_order_independent);
 	VOXEL_TEST(test_voxel_graph_clamp_simplification);
 	VOXEL_TEST(test_voxel_graph_generator_expressions);
 	VOXEL_TEST(test_voxel_graph_generator_expressions_2);
