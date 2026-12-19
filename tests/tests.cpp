@@ -15,6 +15,7 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
+#include "voxel/test_cached_2d.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_octree.h"
@@ -79,6 +80,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_invalid_connection);
 	VOXEL_TEST(test_voxel_graph_generator_default_graph_compilation);
 	VOXEL_TEST(test_voxel_graph_sphere_on_plane);
+	VOXEL_TEST(test_cached_2d_field_exact_at_lattice_points);
+	VOXEL_TEST(test_cached_2d_field_bilinear_between_nodes);
+	VOXEL_TEST(test_cached_2d_field_batch_order_independent);
+	VOXEL_TEST(test_cached_2d_field_reuses_nodes);
+	VOXEL_TEST(test_cached_2d_field_eviction_bounded_and_correct);
+	VOXEL_TEST(test_cached_2d_field_threads);
+	VOXEL_TEST(test_cached_2d_field_node_range);
+	VOXEL_TEST(test_cached_2d_field_non_finite_inputs);
 	VOXEL_TEST(test_voxel_graph_clamp_simplification);
 	VOXEL_TEST(test_voxel_graph_generator_expressions);
 	VOXEL_TEST(test_voxel_graph_generator_expressions_2);
