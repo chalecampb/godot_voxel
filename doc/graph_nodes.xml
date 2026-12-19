@@ -15,6 +15,17 @@
 			Returns the sum of [code]a[/code] and [code]b[/code]
 		</description>
 	</node>
+	<node name="Cached2D" category="Generate">
+		<input name="x" default_value="0"/>
+		<input name="z" default_value="0"/>
+		<output name="out"/>
+		<parameter name="function" type="Object" default_value="null"/>
+		<parameter name="spacing" type="float" default_value="0.5"/>
+		<parameter name="max_tiles" type="int" default_value="65536"/>
+		<description>
+			Evaluates a 2D [VoxelGraphFunction] with inputs [code]InputX[/code] and [code]InputZ[/code] and one output, through a cache of its values on a lattice of nodes spaced by [code]spacing[/code]. Positions between nodes are interpolated bilinearly. Nodes are computed when first needed and kept in a bounded least-recently-used cache of [code]max_tiles[/code] tiles of 8x8 nodes. Use it when the same 2D function is sampled many times, such as heightmaps reused across a column of blocks. The function may only use [code]InputX[/code] and [code]InputZ[/code], and cannot contain another Cached2D node. In shaders, the function is inlined and evaluated exactly at every position, so shader results can differ slightly from the interpolated CPU values.
+		</description>
+	</node>
 	<node name="Clamp" category="Math">
 		<input name="x" default_value="0"/>
 		<input name="min" default_value="-1"/>
