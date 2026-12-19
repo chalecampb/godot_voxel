@@ -9,6 +9,9 @@ void test_hash_value_noise_corner_range();
 void test_hash_value_noise_graph_evaluates_outputs();
 void test_hash_value_noise_node_range();
 void test_hash_value_noise_shader_generation();
+void test_hash_2d_node_matches_reference();
+void test_hash_2d_node_range();
+void test_hash_2d_node_shader_generation();
 
 } // namespace zylann::voxel::tests
 

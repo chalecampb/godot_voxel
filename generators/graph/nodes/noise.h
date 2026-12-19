@@ -221,6 +221,54 @@ void register_noise_nodes(Span<NodeType> types) {
 #endif
 	}
 
+	{
+		// Integer lattice hash at the input point, without interpolation (see hash_value_noise.h)
+		NodeType &t = types[VoxelGraphFunction::NODE_HASH_2D];
+		t.name = "Hash2D";
+		t.category = CATEGORY_GENERATE;
+		t.inputs.push_back(NodeType::Port("x", 0.f, VoxelGraphFunction::AUTO_CONNECT_X));
+		t.inputs.push_back(NodeType::Port("y", 0.f, VoxelGraphFunction::AUTO_CONNECT_Z));
+		t.outputs.push_back(NodeType::Port("value"));
+
+		t.process_buffer_func = [](Runtime::ProcessBufferContext &ctx) {
+			ZN_PROFILE_SCOPE_NAMED("NODE_HASH_2D");
+			const Runtime::Buffer &x = ctx.get_input(0);
+			const Runtime::Buffer &y = ctx.get_input(1);
+			Runtime::Buffer &out_value = ctx.get_output(0);
+			for (uint32_t i = 0; i < out_value.size; ++i) {
+				out_value.data[i] = hash_value_noise_lattice(x.data[i], y.data[i]);
+			}
+		};
+
+		// The hash only changes when floor(16 * p) changes, so a box inside one 1/16 cell per axis has one value.
+		// Otherwise the output is the full range of the hash.
+		t.range_analysis_func = [](Runtime::RangeAnalysisContext &ctx) {
+			const Interval x = ctx.get_input(0);
+			const Interval y = ctx.get_input(1);
+			const bool finite = std::isfinite(x.min) && std::isfinite(x.max) && std::isfinite(y.min) &&
+					std::isfinite(y.max);
+			if (finite && std::floor(16.f * x.min) == std::floor(16.f * x.max) &&
+					std::floor(16.f * y.min) == std::floor(16.f * y.max)) {
+				const float v = hash_value_noise_lattice(x.min, y.min);
+				ctx.set_output(0, Interval(v, v));
+			} else {
+				ctx.set_output(0, Interval(0.f, 1.f));
+			}
+		};
+
+#ifdef VOXEL_ENABLE_GPU
+		t.shader_gen_func = [](ShaderGenContext &ctx) {
+			ctx.require_lib_code("vg_hash_value_noise", g_hash_value_noise_glsl);
+			ctx.add_format(
+					"{} = vg_hash_value_noise_lattice(vec2({}, {}));\n",
+					ctx.get_output_name(0),
+					ctx.get_input_name(0),
+					ctx.get_input_name(1)
+			);
+		};
+#endif
+	}
+
 
 	{
 		struct Params {
