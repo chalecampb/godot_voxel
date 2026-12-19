@@ -18,6 +18,7 @@
 #include "voxel/test_collision_block_publication.h"
 #include "voxel/test_cached_2d.h"
 #include "voxel/test_curve_range.h"
+#include "voxel/test_cell_noise_nodes.h"
 #include "voxel/test_hash_value_noise.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_lod_mesh_update_scheduling.h"
@@ -123,6 +124,18 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_hash_value_noise_graph_evaluates_outputs);
 	VOXEL_TEST(test_hash_value_noise_node_range);
 	VOXEL_TEST(test_hash_value_noise_shader_generation);
+	VOXEL_TEST(test_slope_cell_noise_zero_slope);
+	VOXEL_TEST(test_slope_cell_noise_matches_reference);
+	VOXEL_TEST(test_slope_cell_noise_batch_independent);
+	VOXEL_TEST(test_slope_cell_noise_range_contains_samples);
+	VOXEL_TEST(test_slope_cell_noise_rejects_invalid_params);
+	VOXEL_TEST(test_slope_cell_noise_shader);
+	VOXEL_TEST(test_hash_cellular_zero_jitter);
+	VOXEL_TEST(test_hash_cellular_matches_reference);
+	VOXEL_TEST(test_hash_cellular_batch_independent);
+	VOXEL_TEST(test_hash_cellular_range_contains_samples);
+	VOXEL_TEST(test_hash_cellular_rejects_invalid_params);
+	VOXEL_TEST(test_hash_cellular_shader);
 	VOXEL_TEST(test_hash_2d_node_matches_reference);
 	VOXEL_TEST(test_hash_2d_node_range);
 	VOXEL_TEST(test_hash_2d_node_shader_generation);

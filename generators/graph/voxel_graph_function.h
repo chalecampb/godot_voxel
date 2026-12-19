@@ -106,6 +106,10 @@ public:
 		NODE_HASH_2D,
 		// Evaluates a 2D function through a lazily filled lattice cache (WRLD-36)
 		NODE_CACHED_2D,
+		// Slope-driven cell noise with jittered 3x3 cells, see cell_noise_math.h (WRLD-36)
+		NODE_SLOPE_CELL_NOISE_2D,
+		// Nearest and second nearest jittered point distances, see cell_noise_math.h (WRLD-36)
+		NODE_HASH_CELLULAR_2D,
 
 	// Optional features down (to avoid diffs in docs when building both versions)
 	// Keep in mind this enum's values should not be used in persistent context (saves)
