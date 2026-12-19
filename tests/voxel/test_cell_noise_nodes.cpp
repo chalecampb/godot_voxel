@@ -349,6 +349,13 @@ void test_slope_cell_noise_rejects_invalid_params() {
 				0.f },
 		{ [&] {
 			SlopeParams p = base;
+			p.direction_exponent = 0.f;
+			p.direction_floor = 0.f;
+			return p;
+		}(),
+				0.f },
+		{ [&] {
+			SlopeParams p = base;
 			p.jitter = 1.5f;
 			return p;
 		}(),

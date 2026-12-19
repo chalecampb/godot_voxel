@@ -51,11 +51,8 @@ inline bool is_valid_slope_cell_noise_params(const SlopeCellNoiseParams &p) {
 	if (!(is_finite_float(p.offset_x) && is_finite_float(p.offset_z) && is_finite_float(p.amplitude))) {
 		return false;
 	}
-	if (!(is_finite_float(p.direction_exponent) && is_finite_float(p.direction_floor) && p.direction_floor >= 0.f)) {
-		return false;
-	}
-	// A negative exponent with a zero floor would divide by zero at a zero slope
-	if (p.direction_exponent < 0.f && !(p.direction_floor > 0.f)) {
+	// The floor keeps the direction power finite at zero slope, so it must be strictly positive
+	if (!(is_finite_float(p.direction_exponent) && is_finite_float(p.direction_floor) && p.direction_floor > 0.f)) {
 		return false;
 	}
 	if (!is_finite_float(p.slope_feedback)) {

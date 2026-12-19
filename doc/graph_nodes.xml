@@ -295,6 +295,43 @@
 			Returns the integer lattice hash at `(x, y)` without interpolation: the input is quantised to a 1/16 grid and hashed, so non-integer inputs hash to the cell they fall in. Lattice values are bit-identical on every processor and graphics device. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
 		</description>
 	</node>
+	<node name="SlopeCellNoise2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="z" default_value="0"/>
+		<input name="slope_x" default_value="0"/>
+		<input name="slope_z" default_value="0"/>
+		<input name="strength" default_value="1"/>
+		<output name="out"/>
+		<parameter name="octaves" type="int" default_value="4"/>
+		<parameter name="frequency" type="float" default_value="1"/>
+		<parameter name="gain" type="float" default_value="0.5"/>
+		<parameter name="lacunarity" type="float" default_value="2"/>
+		<parameter name="offset_x" type="float" default_value="0"/>
+		<parameter name="offset_z" type="float" default_value="0"/>
+		<parameter name="amplitude" type="float" default_value="1"/>
+		<parameter name="direction_exponent" type="float" default_value="0"/>
+		<parameter name="direction_floor" type="float" default_value="0.04"/>
+		<parameter name="slope_feedback" type="float" default_value="0"/>
+		<parameter name="jitter" type="float" default_value="0.8"/>
+		<parameter name="salt_x" type="float" default_value="17.2"/>
+		<parameter name="salt_y" type="float" default_value="9.1"/>
+		<description>
+			Cell noise whose cell phases follow a slope. Each octave is a weighted mean of cosines over the 3x3 jittered cells around `(x, z)`, with phase direction given by `(slope_x, slope_z)`. The slope is scaled by `strength`-independent direction terms and, when `slope_feedback` is non-zero, updated by each octave's gradient. Output is `out` in the range [-A, A], where A is `amplitude` times the largest magnitude of `strength` times the sum of `gain` powers over `octaves`. Octaves must be between 1 and 8, `frequency` and `lacunarity` must be positive, `jitter` must be between 0 and 1, and `direction_floor` must be positive.
+		</description>
+	</node>
+	<node name="HashCellular2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="y" default_value="0"/>
+		<output name="f1"/>
+		<output name="f2"/>
+		<parameter name="jitter" type="float" default_value="0.7"/>
+		<parameter name="margin" type="float" default_value="0.15"/>
+		<parameter name="salt_x" type="float" default_value="19.2"/>
+		<parameter name="salt_y" type="float" default_value="7.3"/>
+		<description>
+			Returns the squared distances from `(x, y)` to the nearest jittered point (`f1`) and to the second nearest (`f2`). Each unit cell holds one point at `(i + margin + jitter * hash, j + margin + jitter * hash)`, and the 3x3 cells around the input are searched. `margin` and `jitter` must be non-negative and their sum must not exceed 1.
+		</description>
+	</node>
 	<node name="Noise3D" category="Noise">
 		<input name="x" default_value="0"/>
 		<input name="y" default_value="0"/>
