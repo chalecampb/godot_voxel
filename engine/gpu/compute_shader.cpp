@@ -139,6 +139,8 @@ Ref<RDShaderSPIRV> compile_compute_shader_spirv_from_glsl(RenderingDevice &rd, S
 	return shader_spirv;
 }
 
+RID load_compute_shader_from_glsl(RenderingDevice &rd, String source_text, String name, bool shader_cache_enabled);
+
 RID load_compute_shader_from_glsl(RenderingDevice &rd, String source_text, String name) {
 	ProjectSettings *project_settings = ProjectSettings::get_singleton();
 	ZN_ASSERT_RETURN_V_MSG(project_settings != nullptr, RID(), "ProjectSettings singleton is not available");
