@@ -13,6 +13,7 @@
 #include "nodes/misc.h"
 #include "nodes/noise.h"
 #include "nodes/outputs.h"
+#include "nodes/plane_envelope.h"
 #include "nodes/sdf.h"
 
 namespace zylann::voxel::pg {
@@ -83,6 +84,7 @@ NodeTypeDB::NodeTypeDB() {
 	register_misc_nodes(types);
 	register_noise_nodes(types);
 register_cell_noise_nodes(types);
+register_plane_envelope_node(types);
 	register_sdf_nodes(types);
 
 	CRASH_COND(_expression_functions.size() > 0);
@@ -113,6 +115,7 @@ register_cell_noise_nodes(types);
 
 				case Variant::OBJECT:
 				case Variant::STRING:
+				case Variant::PACKED_FLOAT32_ARRAY:
 					break;
 
 				default:
