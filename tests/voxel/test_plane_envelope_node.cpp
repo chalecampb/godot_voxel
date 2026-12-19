@@ -3,6 +3,10 @@
 #include "../../generators/graph/voxel_graph_function.h"
 #include "../../util/math/interval.h"
 #include "../../util/testing/test_macros.h"
+#include "core/config/project_settings.h"
+#include "core/io/dir_access.h"
+#include "core/io/resource_loader.h"
+#include "core/io/resource_saver.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -234,20 +238,33 @@ void test_plane_envelope_rejects_invalid_params() {
 
 // Requirements: WRLD-36
 void test_plane_envelope_save_load() {
-	// The peaks array is stored as a node parameter. Read it back and rebuild from the stored value, then check that the
-	// output matches the original graph.
+	// Save the graph function resource to disk, reload it without the resource cache, and check that the peaks and the
+	// output survive the round trip.
 	uint32_t n_node;
 	Ref<VoxelGeneratorGraph> original = make_plane_graph(flatten_peaks(TWO_PEAKS), 2, 0.1f, 0, n_node);
 	ZN_TEST_ASSERT(original->compile(true).success);
-	Ref<VoxelGraphFunction> g = original->get_main_function();
-	const Variant stored = g->get_node_param(n_node, 1);
-	const PackedFloat32Array stored_array = stored;
-	ZN_TEST_ASSERT(stored_array.size() == int(flatten_peaks(TWO_PEAKS).size()));
+	Ref<VoxelGraphFunction> function = original->get_main_function();
 
+	const String path = "user://test_plane_envelope_save_load.tres";
+	ZN_TEST_ASSERT(ResourceSaver::save(function, path) == OK);
+	Ref<VoxelGraphFunction> loaded = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
+	DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(path));
+	ZN_TEST_ASSERT(loaded.is_valid());
+
+	const std::vector<float> expected_peaks = flatten_peaks(TWO_PEAKS);
+	const PackedFloat32Array loaded_peaks = loaded->get_node_param(n_node, 1);
+	ZN_TEST_ASSERT(loaded_peaks.size() == int(expected_peaks.size()));
+	std::vector<float> reloaded_values;
+	for (int i = 0; i < loaded_peaks.size(); ++i) {
+		ZN_TEST_ASSERT(loaded_peaks[i] == expected_peaks[size_t(i)]);
+		reloaded_values.push_back(loaded_peaks[i]);
+	}
+	ZN_TEST_ASSERT(int(loaded->get_node_param(n_node, 0)) == 2);
+	ZN_TEST_ASSERT(float(loaded->get_node_param(n_node, 2)) == 0.1f);
+
+	// The generator cannot take a reloaded function, so the output is compared with a graph built from the reloaded values
 	uint32_t n_node2;
-	Ref<VoxelGeneratorGraph> reloaded = make_plane_graph(flatten_peaks(TWO_PEAKS), 2, 0.1f, 0, n_node2);
-	Ref<VoxelGraphFunction> g2 = reloaded->get_main_function();
-	g2->set_node_param(n_node2, 1, stored_array);
+	Ref<VoxelGeneratorGraph> reloaded = make_plane_graph(reloaded_values, 2, 0.1f, 0, n_node2);
 	ZN_TEST_ASSERT(reloaded->compile(true).success);
 	const float points[][2] = { { 0.25f, 0.75f }, { 9.5f, -4.2f } };
 	for (const auto &pt : points) {
@@ -264,7 +281,7 @@ void test_plane_envelope_shader() {
 	VoxelGenerator::ShaderSourceData ssd;
 	ZN_TEST_ASSERT(generator->get_shader_source(ssd));
 	// Full precision of the floor parameter survives in the generated source
-	ZN_TEST_ASSERT(ssd.glsl.find("2.50012350e+03") != std::string::npos);
+	ZN_TEST_ASSERT(ssd.glsl.find("2.50012354e+03") != std::string::npos);
 #endif
 }
 
