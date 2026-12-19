@@ -449,9 +449,9 @@
 		</constant>
 		<constant name="NODE_HASH_CELLULAR_2D" value="60" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_TYPE_COUNT" value="61" enum="NodeTypeID">
+		<constant name="NODE_TYPE_COUNT" value="63" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_FAST_NOISE_2_2D" value="59" enum="NodeTypeID">
+		<constant name="NODE_FAST_NOISE_2_2D" value="61" enum="NodeTypeID">
 		</constant>
 		<constant name="NODE_FAST_NOISE_2_3D" value="60" enum="NodeTypeID">
 		<constant name="NODE_CACHED_2D" value="57" enum="NodeTypeID">
@@ -461,6 +461,7 @@
 		<constant name="NODE_FAST_NOISE_2_2D" value="58" enum="NodeTypeID">
 		</constant>
 		<constant name="NODE_FAST_NOISE_2_3D" value="59" enum="NodeTypeID">
+		<constant name="NODE_FAST_NOISE_2_3D" value="62" enum="NodeTypeID">
 		</constant>
 	</constants>
 </class>
