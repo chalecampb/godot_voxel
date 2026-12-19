@@ -1,13 +1,16 @@
 #ifndef VOXEL_GRAPH_HASH_VALUE_NOISE_H
 #define VOXEL_GRAPH_HASH_VALUE_NOISE_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
 namespace zylann::voxel::pg {
 
 // Integer lattice hash for value noise (requirement WRLD-33). Lattice coordinates are quantised to 1/16 and hashed
-// with 32-bit integer arithmetic, so CPU and GPU produce identical bits. The GLSL twin is
+// with 32-bit integer arithmetic, so the lattice values are bit-identical on CPU and GPU. Interpolated results are
+// floating point and may differ slightly between devices. Valid domain: finite inputs with |x|, |y| < 2^27, so that
+// `floor(p * 16)` fits in int32. Other inputs are undefined on both CPU and GLSL. The GLSL twin is
 // `vg_hash_value_noise_lattice` in noise.h; keep both in sync.
 inline float hash_value_noise_lattice(float px, float py) {
 	const uint32_t x = uint32_t(int32_t(std::floor(px * 16.f)));
@@ -40,6 +43,51 @@ inline void hash_value_noise_2d(float x, float y, float &out_value, float &out_d
 	out_value = hash_value_noise_mix(hash_value_noise_mix(a, b, ux), hash_value_noise_mix(c, d, ux), uy);
 	out_dx = dux * hash_value_noise_mix(b - a, d - c, uy);
 	out_dy = duy * hash_value_noise_mix(c - a, d - b, ux);
+}
+
+// Conservative output ranges for an input box [x0, x1] x [y0, y1]. Value noise is a convex combination of the lattice
+// corners from floor(min) to floor(max) + 1, so the value range is the min and max of those corners. Derivatives are
+// bounded by 1.5 times the corner spread. The corner range is widened by a small tolerance for float32 rounding in
+// `mix`. Boxes with more than 64 corners per axis, or with non-finite or reversed bounds, use the full range.
+inline void hash_value_noise_range(
+		float x0,
+		float x1,
+		float y0,
+		float y1,
+		float &out_min,
+		float &out_max,
+		float &out_deriv_bound
+) {
+	constexpr float MAX_CORNERS_PER_AXIS = 64.f;
+	constexpr float ROUNDING_TOLERANCE = 1e-6f;
+
+	out_min = 0.f;
+	out_max = 1.f;
+	out_deriv_bound = 1.5f;
+
+	if (!(std::isfinite(x0) && std::isfinite(x1) && std::isfinite(y0) && std::isfinite(y1)) || x0 > x1 || y0 > y1) {
+		return;
+	}
+	const float cx0 = std::floor(x0);
+	const float cx1 = std::floor(x1) + 1.f;
+	const float cy0 = std::floor(y0);
+	const float cy1 = std::floor(y1) + 1.f;
+	if (cx1 - cx0 > MAX_CORNERS_PER_AXIS || cy1 - cy0 > MAX_CORNERS_PER_AXIS) {
+		return;
+	}
+
+	float corner_min = 1.f;
+	float corner_max = 0.f;
+	for (float j = cy0; j <= cy1; j += 1.f) {
+		for (float i = cx0; i <= cx1; i += 1.f) {
+			const float v = hash_value_noise_lattice(i, j);
+			corner_min = v < corner_min ? v : corner_min;
+			corner_max = v > corner_max ? v : corner_max;
+		}
+	}
+	out_min = std::max(0.f, corner_min - ROUNDING_TOLERANCE);
+	out_max = std::min(1.f, corner_max + ROUNDING_TOLERANCE);
+	out_deriv_bound = 1.5f * (corner_max - corner_min) + ROUNDING_TOLERANCE;
 }
 
 } // namespace zylann::voxel::pg

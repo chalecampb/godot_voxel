@@ -193,11 +193,17 @@ void register_noise_nodes(Span<NodeType> types) {
 			}
 		};
 
-		// Lattice values lie in [0, 1); smoothstep derivatives are bounded by 1.5 times a lattice difference
+		// Min and max of the lattice corners in the input box, see hash_value_noise_range
 		t.range_analysis_func = [](Runtime::RangeAnalysisContext &ctx) {
-			ctx.set_output(0, Interval(0.f, 1.f));
-			ctx.set_output(1, Interval(-1.5f, 1.5f));
-			ctx.set_output(2, Interval(-1.5f, 1.5f));
+			const Interval x = ctx.get_input(0);
+			const Interval y = ctx.get_input(1);
+			float value_min;
+			float value_max;
+			float deriv_bound;
+			hash_value_noise_range(x.min, x.max, y.min, y.max, value_min, value_max, deriv_bound);
+			ctx.set_output(0, Interval(value_min, value_max));
+			ctx.set_output(1, Interval(-deriv_bound, deriv_bound));
+			ctx.set_output(2, Interval(-deriv_bound, deriv_bound));
 		};
 
 #ifdef VOXEL_ENABLE_GPU

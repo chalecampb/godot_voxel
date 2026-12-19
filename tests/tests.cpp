@@ -80,9 +80,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_invalid_connection);
 	VOXEL_TEST(test_voxel_graph_generator_default_graph_compilation);
 	VOXEL_TEST(test_voxel_graph_sphere_on_plane);
-VOXEL_TEST(test_hash_value_noise_lattice_matches_integer_reference);
-VOXEL_TEST(test_hash_value_noise_derivatives_match_finite_difference);
-VOXEL_TEST(test_hash_value_noise_node_range);
+		VOXEL_TEST(test_hash_value_noise_lattice_matches_integer_reference);
+		VOXEL_TEST(test_hash_value_noise_derivatives_match_finite_difference);
+		VOXEL_TEST(test_hash_value_noise_corner_range);
+		VOXEL_TEST(test_hash_value_noise_graph_evaluates_outputs);
+		VOXEL_TEST(test_hash_value_noise_node_range);
+		VOXEL_TEST(test_hash_value_noise_shader_generation);
 	VOXEL_TEST(test_voxel_graph_clamp_simplification);
 	VOXEL_TEST(test_voxel_graph_generator_expressions);
 	VOXEL_TEST(test_voxel_graph_generator_expressions_2);
