@@ -35,14 +35,6 @@ struct Cached2DParams {
 	Cached2DProgram *program;
 };
 
-// Expanded `function` must have exactly these inputs, in this order, and one output.
-inline bool has_cached_2d_signature(const VoxelGraphFunction &func) {
-	Span<const VoxelGraphFunction::Port> input_defs = func.get_input_definitions();
-	Span<const VoxelGraphFunction::Port> output_defs = func.get_output_definitions();
-	return input_defs.size() == 2 && input_defs[0].type == VoxelGraphFunction::NODE_INPUT_X &&
-			input_defs[1].type == VoxelGraphFunction::NODE_INPUT_Z && output_defs.size() == 1;
-}
-
 void compile_cached_2d(CompileContext &ctx) {
 	Ref<VoxelGraphFunction> func = ctx.get_param(0);
 	const float spacing = ctx.get_param(1).operator float();
