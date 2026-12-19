@@ -79,7 +79,7 @@ for (int vg_oct = 0; vg_oct < $OCTAVES$; ++vg_oct) {
     vec2 vg_dir = vg_s * vg_k;
     vec2 vg_side = vec2(-vg_dir.y, vg_dir.x) * 6.2831853;
     vec2 vg_q = vg_p * vg_freq + vec2($OFFSET_X$, $OFFSET_Z$);
-    if (abs(vg_q.x) >= 1e7 || abs(vg_q.y) >= 1e7) {
+    if (!(abs(vg_q.x) < 1e7 && abs(vg_q.y) < 1e7)) {
         break;
     }
     vec2 vg_c = floor(vg_q);
