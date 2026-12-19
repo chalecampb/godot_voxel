@@ -284,7 +284,7 @@
 		<output name="dx"/>
 		<output name="dy"/>
 		<description>
-			Returns value noise at `(x, y)` on an integer lattice whose values come from an integer hash, so the same input gives the same result on every processor and graphics device. Also outputs the partial derivatives `dx` and `dy` of `value`. Values lie in the range [0, 1).
+			Returns value noise at `(x, y)` on an integer lattice whose values come from an integer hash. Lattice values are bit-identical on every processor and graphics device; interpolated results are floating point and may differ slightly between devices. Also outputs the partial derivatives `dx` and `dy` of `value`. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
 		</description>
 	</node>
 	<node name="Noise3D" category="Noise">
