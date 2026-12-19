@@ -325,6 +325,14 @@ Parameters: `jitter`, `margin`, `salt_x`, `salt_y`
 
 Returns the squared distances from `(x, y)` to the nearest jittered point (`f1`) and to the second nearest (`f2`). Each unit cell holds one point at `(i + margin + jitter * hash, j + margin + jitter * hash)`, and the 3x3 cells around the input are searched. `margin` and `jitter` must be non-negative and their sum must not exceed 1.
 
+### PlaneEnvelope2D
+
+Inputs: `x`, `z`
+Outputs: `height`, `dx`, `dz`
+Parameters: `planes_per_peak`, `peaks`, `floor`
+
+Height is the maximum over peaks of each peak's lower envelope, meaning the minimum over that peak's planes, floored at `floor`. Also outputs the gradient `(dx, dz)` of the plane that attains it. `peaks` is a flat list: for each peak, `cx`, `cz`, then `h0`, `kx`, `kz` for each of `planes_per_peak` planes. Its length must be a multiple of `2 + 3 * planes_per_peak`, there can be at most 256 peaks, and every value and `floor` must be finite.
+
 ### Noise3D
 
 Inputs: `x`, `y`, `z`

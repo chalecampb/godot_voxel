@@ -17,6 +17,7 @@
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_cell_noise_nodes.h"
+#include "voxel/test_plane_envelope_node.h"
 #include "voxel/test_hash_value_noise.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_octree.h"
@@ -99,6 +100,13 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_hash_cellular_range_contains_samples);
 	VOXEL_TEST(test_hash_cellular_rejects_invalid_params);
 	VOXEL_TEST(test_hash_cellular_shader);
+VOXEL_TEST(test_plane_envelope_two_peaks);
+VOXEL_TEST(test_plane_envelope_empty_gives_floor);
+VOXEL_TEST(test_plane_envelope_batch_independent);
+VOXEL_TEST(test_plane_envelope_range_contains_samples);
+VOXEL_TEST(test_plane_envelope_rejects_invalid_params);
+VOXEL_TEST(test_plane_envelope_save_load);
+VOXEL_TEST(test_plane_envelope_shader);
 	VOXEL_TEST(test_hash_2d_node_matches_reference);
 	VOXEL_TEST(test_hash_2d_node_range);
 	VOXEL_TEST(test_hash_2d_node_shader_generation);
