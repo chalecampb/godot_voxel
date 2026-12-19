@@ -3,9 +3,11 @@
 #include "../../generators/graph/voxel_graph_function.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../util/godot/classes/curve.h"
+#include "../../util/godot/classes/rendering_device.h"
 #include "../../util/godot/classes/rendering_server.h"
 #include "../../util/testing/test_macros.h"
 #include <cmath>
+#include <thread>
 #include <vector>
 
 namespace zylann::voxel::tests {
@@ -14,9 +16,14 @@ using namespace pg;
 
 namespace {
 
+// Without GPU support the call always returns an empty array, so the GPU tests take their empty-result branch
 bool has_rendering_device() {
+#ifdef VOXEL_ENABLE_GPU
 	RenderingServer *rs = RenderingServer::get_singleton();
-	return rs != nullptr && rs->get_rendering_device() != nullptr;
+	return rs != nullptr && rs->is_on_render_thread() && rs->get_rendering_device() != nullptr;
+#else
+	return false;
+#endif
 }
 
 // SDF = Y, or SDF = Curve(Y) when a curve is given
@@ -118,6 +125,73 @@ void test_debug_sample_gpu_empty_input() {
 	Ref<VoxelGeneratorGraph> generator = make_y_graph(Ref<Curve>());
 	ZN_TEST_ASSERT(generator->compile(true).success);
 	ZN_TEST_ASSERT(generator->debug_sample_gpu(PackedVector3Array()).size() == 0);
+}
+
+// Requirements: WRLD-36
+void test_debug_sample_gpu_multiple_work_groups() {
+	// 4 work groups of 64, the last one partly filled. Each output must belong to its own position.
+	Ref<VoxelGeneratorGraph> generator = make_y_graph(Ref<Curve>());
+	ZN_TEST_ASSERT(generator->compile(true).success);
+
+	const int count = 200;
+	PackedVector3Array positions;
+	for (int i = 0; i < count; ++i) {
+		positions.push_back(Vector3(float(i), float(i) * 0.01f - 1.f, float(-i)));
+	}
+
+	const PackedFloat32Array values = generator->debug_sample_gpu(positions);
+	if (!has_rendering_device()) {
+		ZN_TEST_ASSERT(values.size() == 0);
+		return;
+	}
+	ZN_TEST_ASSERT(values.size() == count);
+	for (int i = 0; i < count; ++i) {
+		ZN_TEST_ASSERT(std::abs(values[i] - positions[i].y) <= 1e-6f);
+	}
+}
+
+// Requirements: WRLD-36
+void test_debug_sample_gpu_off_render_thread() {
+	// A thread created here is not the render thread, so the call must fail cleanly with no results
+	Ref<VoxelGeneratorGraph> generator = make_y_graph(Ref<Curve>());
+	ZN_TEST_ASSERT(generator->compile(true).success);
+
+	PackedVector3Array positions;
+	positions.push_back(Vector3(0.f, 0.5f, 0.f));
+
+	size_t result_size = 1;
+	std::thread worker([&generator, &positions, &result_size]() {
+		result_size = size_t(generator->debug_sample_gpu(positions).size());
+	});
+	worker.join();
+	ZN_TEST_ASSERT(result_size == 0);
+}
+
+// Requirements: WRLD-36
+void test_debug_sample_gpu_work_group_limit() {
+	// Positions beyond the device's work group limit must be refused with an empty result, not zeros.
+	Ref<VoxelGeneratorGraph> generator = make_y_graph(Ref<Curve>());
+	ZN_TEST_ASSERT(generator->compile(true).success);
+
+	uint64_t max_group_count = 0;
+	if (has_rendering_device()) {
+		max_group_count = RenderingServer::get_singleton()->get_rendering_device()->limit_get(
+				RenderingDevice::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_X
+		);
+	}
+	// Enough positions to need one more group than the limit allows. Skipped when the limit is too large to build here.
+	const uint64_t group_size = 64;
+	const bool testable = has_rendering_device() && max_group_count < (uint64_t(1) << 20);
+	const uint64_t count = testable ? (max_group_count + 1) * group_size : 0;
+	if (!testable) {
+		ZN_TEST_ASSERT(generator->debug_sample_gpu(PackedVector3Array()).size() == 0);
+		return;
+	}
+
+	PackedVector3Array positions;
+	positions.resize(int(count));
+	const PackedFloat32Array values = generator->debug_sample_gpu(positions);
+	ZN_TEST_ASSERT(values.size() == 0);
 }
 
 } // namespace zylann::voxel::tests
