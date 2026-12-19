@@ -238,4 +238,86 @@ void test_hash_value_noise_shader_generation() {
 #endif
 }
 
+// Builds X and Y feeding Hash2D directly, with its output going to OutputSDF.
+namespace {
+Ref<VoxelGeneratorGraph> make_hash_2d_graph(uint32_t &out_hash_node) {
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	Ref<VoxelGraphFunction> g = generator->get_main_function();
+	ZN_ASSERT(g.is_valid());
+
+	const uint32_t n_x = g->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_y = g->create_node(VoxelGraphFunction::NODE_INPUT_Y, Vector2());
+	// Constant offsets make the hash inputs non-integer: X + 0.3125 and Y - 0.0625
+	const uint32_t n_x_add = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	const uint32_t n_y_add = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	g->set_node_default_input(n_x_add, 1, 0.3125f);
+	g->set_node_default_input(n_y_add, 1, -0.0625f);
+	out_hash_node = g->create_node(VoxelGraphFunction::NODE_HASH_2D, Vector2());
+	const uint32_t n_out = g->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+
+	g->add_connection(n_x, 0, n_x_add, 0);
+	g->add_connection(n_y, 0, n_y_add, 0);
+	g->add_connection(n_x_add, 0, out_hash_node, 0);
+	g->add_connection(n_y_add, 0, out_hash_node, 1);
+	g->add_connection(out_hash_node, 0, n_out, 0);
+	return generator;
+}
+} // namespace
+
+// Requirements: WRLD-33
+void test_hash_2d_node_matches_reference() {
+	uint32_t n_hash;
+	Ref<VoxelGeneratorGraph> generator = make_hash_2d_graph(n_hash);
+	CompilationResult result = generator->compile(true);
+	ZN_TEST_ASSERT(result.success);
+
+	// Non-integer, negative, and large points: the hash quantises to 1/16, so these must match the lattice function
+	const Vector3i samples[] = { Vector3i(0, 0, 0), Vector3i(-3, 7, 0), Vector3i(12345, -6789, 0) };
+	for (const Vector3i &p : samples) {
+		const float expected = pg::hash_value_noise_lattice(float(p.x) + 0.3125f, float(p.y) - 0.0625f);
+		const float actual = generator->generate_single(p, VoxelBuffer::CHANNEL_SDF).f;
+		ZN_TEST_ASSERT(actual == expected);
+	}
+}
+
+// Requirements: WRLD-33
+void test_hash_2d_node_range() {
+	uint32_t n_hash;
+	Ref<VoxelGeneratorGraph> generator = make_hash_2d_graph(n_hash);
+	CompilationResult result = generator->compile(true);
+	ZN_TEST_ASSERT(result.success);
+
+	// Inputs inside one 1/16 cell: the range is the single hash value
+	generator->debug_analyze_range(Vector3i(0, 0, 0), Vector3i(0, 0, 1), true);
+	uint32_t addr;
+	ZN_TEST_ASSERT(generator->try_get_output_port_address(ProgramGraph::PortLocation{ n_hash, 0 }, addr));
+	const math::Interval single = generator->get_last_state_from_current_thread().get_range(addr);
+	// Inputs are X + 0.3125 and Y - 0.0625, so the single cell is at (0.3125, -0.0625)
+	const float expected = pg::hash_value_noise_lattice(0.3125f, -0.0625f);
+	ZN_TEST_ASSERT(single.min == expected);
+	ZN_TEST_ASSERT(single.max == expected);
+
+	// Inputs spanning several cells: the range is the full output range
+	generator->debug_analyze_range(Vector3i(-8, -8, 0), Vector3i(8, 8, 1), true);
+	ZN_TEST_ASSERT(generator->try_get_output_port_address(ProgramGraph::PortLocation{ n_hash, 0 }, addr));
+	const math::Interval wide = generator->get_last_state_from_current_thread().get_range(addr);
+	ZN_TEST_ASSERT(wide.min == 0.f);
+	ZN_TEST_ASSERT(wide.max == 1.f);
+}
+
+// Requirements: WRLD-33
+void test_hash_2d_node_shader_generation() {
+#ifdef VOXEL_ENABLE_GPU
+	uint32_t n_hash;
+	Ref<VoxelGeneratorGraph> generator = make_hash_2d_graph(n_hash);
+	CompilationResult result = generator->compile(true);
+	ZN_TEST_ASSERT(result.success);
+
+	VoxelGenerator::ShaderSourceData ssd;
+	ZN_TEST_ASSERT(generator->get_shader_source(ssd));
+	ZN_TEST_ASSERT(ssd.glsl.find("vg_hash_value_noise_lattice") != -1);
+#endif
+}
+
 } // namespace zylann::voxel::tests

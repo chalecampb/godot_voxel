@@ -122,6 +122,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 		VOXEL_TEST(test_hash_value_noise_graph_evaluates_outputs);
 		VOXEL_TEST(test_hash_value_noise_node_range);
 		VOXEL_TEST(test_hash_value_noise_shader_generation);
+			VOXEL_TEST(test_hash_2d_node_matches_reference);
+			VOXEL_TEST(test_hash_2d_node_range);
+			VOXEL_TEST(test_hash_2d_node_shader_generation);
 	VOXEL_TEST(test_voxel_graph_clamp_simplification);
 	VOXEL_TEST(test_voxel_graph_generator_expressions);
 	VOXEL_TEST(test_voxel_graph_generator_expressions_2);
