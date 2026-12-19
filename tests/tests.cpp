@@ -16,6 +16,7 @@
 
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_curve_range.h"
+#include "voxel/test_hash_value_noise.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
@@ -79,6 +80,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_invalid_connection);
 	VOXEL_TEST(test_voxel_graph_generator_default_graph_compilation);
 	VOXEL_TEST(test_voxel_graph_sphere_on_plane);
+VOXEL_TEST(test_hash_value_noise_lattice_matches_integer_reference);
+VOXEL_TEST(test_hash_value_noise_derivatives_match_finite_difference);
+VOXEL_TEST(test_hash_value_noise_node_range);
 	VOXEL_TEST(test_voxel_graph_clamp_simplification);
 	VOXEL_TEST(test_voxel_graph_generator_expressions);
 	VOXEL_TEST(test_voxel_graph_generator_expressions_2);

@@ -188,6 +188,7 @@ def get_sources(env, is_editor_build):
 
             "tests/voxel/test_block_serializer.cpp",
             "tests/voxel/test_curve_range.cpp",
+            "tests/voxel/test_hash_value_noise.cpp",
             "tests/voxel/test_edition_funcs.cpp",
             "tests/voxel/test_octree.cpp",
             "tests/voxel/test_raycast.cpp",

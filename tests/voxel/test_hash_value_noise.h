@@ -1,0 +1,12 @@
+#ifndef VOXEL_TESTS_HASH_VALUE_NOISE_H
+#define VOXEL_TESTS_HASH_VALUE_NOISE_H
+
+namespace zylann::voxel::tests {
+
+void test_hash_value_noise_lattice_matches_integer_reference();
+void test_hash_value_noise_derivatives_match_finite_difference();
+void test_hash_value_noise_node_range();
+
+} // namespace zylann::voxel::tests
+
+#endif // VOXEL_TESTS_HASH_VALUE_NOISE_H
