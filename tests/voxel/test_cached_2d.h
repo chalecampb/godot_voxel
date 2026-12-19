@@ -22,6 +22,10 @@ void test_cached_2d_node_save_load();
 void test_cached_2d_node_range_is_sound();
 void test_cached_2d_node_multiple_and_constant();
 void test_cached_2d_node_block_order_independent();
+#ifdef VOXEL_ENABLE_GPU
+void test_cached_2d_node_shader_equals_function_expansion();
+void test_cached_2d_node_shader_inside_function();
+#endif
 
 } // namespace zylann::voxel::tests
 

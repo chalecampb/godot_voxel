@@ -723,4 +723,73 @@ void test_cached_2d_node_block_order_independent() {
 	}
 }
 
+#ifdef VOXEL_ENABLE_GPU
+
+// Requirements: WRLD-36
+void test_cached_2d_node_shader_equals_function_expansion() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+
+	uint32_t cached_node;
+	Ref<VoxelGeneratorGraph> cached_generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+
+	// Same inner function called through a plain function node
+	Ref<VoxelGeneratorGraph> direct_generator;
+	direct_generator.instantiate();
+	Ref<VoxelGraphFunction> direct_main = direct_generator->get_main_function();
+	const uint32_t d_x = direct_main->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t d_z = direct_main->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t d_fn = direct_main->create_node(VoxelGraphFunction::NODE_FUNCTION, Vector2());
+	const uint32_t d_out = direct_main->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	direct_main->set_node_param(d_fn, 0, inner);
+	direct_main->add_connection(d_x, 0, d_fn, 0);
+	direct_main->add_connection(d_z, 0, d_fn, 1);
+	direct_main->add_connection(d_fn, 0, d_out, 0);
+
+	const VoxelGraphFunction::ShaderResult cached_shader = cached_generator->get_main_function()->get_shader_source();
+	const VoxelGraphFunction::ShaderResult direct_shader = direct_main->get_shader_source();
+	ZN_TEST_ASSERT(cached_shader.compilation.success);
+	ZN_TEST_ASSERT(direct_shader.compilation.success);
+	ZN_TEST_ASSERT(cached_shader.code_utf8.size() > 0);
+	ZN_TEST_ASSERT(cached_shader.code_utf8 == direct_shader.code_utf8);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_shader_inside_function() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+
+	// A function whose body is a Cached2D node, used by a main graph through a function node
+	Ref<VoxelGraphFunction> wrapper;
+	wrapper.instantiate();
+	const uint32_t w_x = wrapper->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t w_z = wrapper->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t w_cached = wrapper->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
+	const uint32_t w_out = wrapper->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	wrapper->set_node_param(w_cached, 0, inner);
+	wrapper->set_node_param(w_cached, 1, 0.5f);
+	wrapper->add_connection(w_x, 0, w_cached, 0);
+	wrapper->add_connection(w_z, 0, w_cached, 1);
+	wrapper->add_connection(w_cached, 0, w_out, 0);
+	wrapper->auto_pick_inputs_and_outputs();
+
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	Ref<VoxelGraphFunction> main = generator->get_main_function();
+	const uint32_t m_x = main->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t m_z = main->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t m_fn = main->create_node(VoxelGraphFunction::NODE_FUNCTION, Vector2());
+	const uint32_t m_out = main->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	main->set_node_param(m_fn, 0, wrapper);
+	main->add_connection(m_x, 0, m_fn, 0);
+	main->add_connection(m_z, 0, m_fn, 1);
+	main->add_connection(m_fn, 0, m_out, 0);
+
+	const VoxelGraphFunction::ShaderResult shader = main->get_shader_source();
+	ZN_TEST_ASSERT(shader.compilation.success);
+	ZN_TEST_ASSERT(shader.code_utf8.size() > 0);
+}
+
+#endif // VOXEL_ENABLE_GPU
+
 } // namespace zylann::voxel::tests

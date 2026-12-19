@@ -144,6 +144,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_cached_2d_node_range_is_sound);
 	VOXEL_TEST(test_cached_2d_node_multiple_and_constant);
 	VOXEL_TEST(test_cached_2d_node_block_order_independent);
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_cached_2d_node_shader_equals_function_expansion);
+	VOXEL_TEST(test_cached_2d_node_shader_inside_function);
+#endif
 	VOXEL_TEST(test_voxel_graph_clamp_simplification);
 	VOXEL_TEST(test_voxel_graph_generator_expressions);
 	VOXEL_TEST(test_voxel_graph_generator_expressions_2);
