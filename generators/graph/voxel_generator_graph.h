@@ -48,7 +48,10 @@ public:
 	Ref<pg::VoxelGraphFunction> get_main_function() const;
 
 	// Evaluates the SDF of the main function on the GPU, running the generator's own shader once per position.
-	// Returns an empty array and logs an error when there is no RenderingDevice or the build has no GPU support.
+	// Must be called on the render thread (the main thread when rendering is not threaded); elsewhere it logs an error
+	// and returns an empty array. Also returns an empty array, with one error, when there is no RenderingDevice, when
+	// the build has no GPU support, or when the positions need more work groups than the device allows in one dispatch.
+	// Positions that the device does not run come back as NaN.
 	PackedFloat32Array debug_sample_gpu(const PackedVector3Array &positions) const;
 
 	// Performance tuning (advanced)

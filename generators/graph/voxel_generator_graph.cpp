@@ -21,6 +21,7 @@
 #include "voxel_graph_function.h"
 
 #ifdef VOXEL_ENABLE_GPU
+#include <limits>
 #include "../../engine/gpu/compute_shader.h"
 #include "../../engine/gpu/compute_shader_resource.h"
 #include "../../util/godot/classes/rd_sampler_state.h"
@@ -2118,8 +2119,16 @@ PackedFloat32Array VoxelGeneratorGraph::debug_sample_gpu(const PackedVector3Arra
 	ZN_PROFILE_SCOPE();
 	PackedFloat32Array results;
 
+	// Device calls are only valid on the render thread. This is checked first, so a call from anywhere else creates no
+	// RIDs and returns an empty array.
 	RenderingServer *rs = RenderingServer::get_singleton();
-	RenderingDevice *rd = rs != nullptr ? rs->get_rendering_device() : nullptr;
+	ERR_FAIL_COND_V_MSG(rs == nullptr, results, "debug_sample_gpu: there is no RenderingServer.");
+	ERR_FAIL_COND_V_MSG(
+			!rs->is_on_render_thread(),
+			results,
+			"debug_sample_gpu: must be called on the render thread (the main thread when rendering is not threaded)."
+	);
+	RenderingDevice *rd = rs->get_rendering_device();
 	ERR_FAIL_COND_V_MSG(
 			rd == nullptr,
 			results,
@@ -2151,6 +2160,15 @@ PackedFloat32Array VoxelGeneratorGraph::debug_sample_gpu(const PackedVector3Arra
 	const unsigned int group_size = 64;
 	const unsigned int padded_count = ((count + group_size - 1) / group_size) * group_size;
 
+	// Checked before anything is created. A dispatch beyond the device limit would be skipped silently by the device.
+	const uint64_t max_group_count = rd->limit_get(RenderingDevice::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_X);
+	const uint64_t group_count = padded_count / group_size;
+	ERR_FAIL_COND_V_MSG(
+			group_count > max_group_count,
+			results,
+			"debug_sample_gpu: too many positions for one dispatch on this device. Split the request into smaller calls."
+	);
+
 	DebugSampleGPUResources res(*rd);
 
 	res.shader = load_compute_shader_from_glsl(
@@ -2180,9 +2198,10 @@ PackedFloat32Array VoxelGeneratorGraph::debug_sample_gpu(const PackedVector3Arra
 	{
 		PackedByteArray results_bytes;
 		results_bytes.resize(padded_count * sizeof(float));
+		// NaN, so that a dispatch the device skips cannot be mistaken for real samples
 		float *dst = reinterpret_cast<float *>(results_bytes.ptrw());
 		for (unsigned int i = 0; i < padded_count; ++i) {
-			dst[i] = 0.f;
+			dst[i] = std::numeric_limits<float>::quiet_NaN();
 		}
 		res.results = rd->storage_buffer_create(static_cast<uint32_t>(results_bytes.size()), results_bytes);
 	}
