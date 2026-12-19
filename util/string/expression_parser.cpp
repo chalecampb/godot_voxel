@@ -431,6 +431,7 @@ Result parse_expression(
 	StdVector<UniquePtr<Node>> operand_stack;
 	int precedence_base = 0;
 	bool previous_was_operand = false;
+	Token::Type previous_type = Token::INVALID;
 
 	while (tokenizer.get_next(token)) {
 		if (in_argument_list && token.type == Token::COMMA) {
@@ -475,16 +476,27 @@ Result parse_expression(
 			current_is_operand = true;
 
 		} else if (token.type == Token::PARENTHESIS_OPEN) {
-			if (operand_stack.size() > 0 && operand_stack.back()->type == Node::VARIABLE) {
+			if (previous_type == Token::NAME) {
+				// A call: the name is the most recent operand, still on top of the operand stack
+				ZN_ASSERT(operand_stack.size() > 0 && operand_stack.back()->type == Node::VARIABLE);
 				Error fn_error = parse_function(tokenizer, operand_stack, functions);
 				if (fn_error.id != ERROR_NONE) {
 					Result result;
 					result.error = fn_error;
 					return result;
 				}
+				// The call result is an operand
+				current_is_operand = true;
+
+			} else if (previous_was_operand) {
+				// `(` directly after a number, a closing `)` or a call result would be a second operand
+				Result result;
+				result.error.id = ERROR_MULTIPLE_OPERANDS;
+				result.error.position = tokenizer.get_position();
+				return result;
 
 			} else {
-				// Increase precedence for what will go inside parenthesis
+				// Grouping. Increase precedence for what will go inside parenthesis
 				precedence_base += MAX_PRECEDENCE;
 			}
 
@@ -500,6 +512,8 @@ Result parse_expression(
 			}
 			precedence_base -= MAX_PRECEDENCE;
 			ZN_ASSERT(precedence_base >= 0);
+			// A closed group ends an operand: another operand or `(` directly after it is an error
+			current_is_operand = true;
 
 		} else {
 			Result result;
@@ -509,6 +523,7 @@ Result parse_expression(
 		}
 
 		previous_was_operand = current_is_operand;
+		previous_type = token.type;
 	}
 
 	if (tokenizer.get_error() != ERROR_NONE) {

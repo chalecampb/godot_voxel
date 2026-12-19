@@ -1,9 +1,13 @@
+#ifndef VOXEL_GRAPH_NODES_NOISE_H
+#define VOXEL_GRAPH_NODES_NOISE_H
+
 #include "../../../util/godot/classes/fast_noise_lite.h"
 #include "../../../util/noise/fast_noise_lite/fast_noise_lite.h"
 #include "../../../util/noise/fast_noise_lite/fast_noise_lite_range.h"
 #include "../../../util/noise/gd_noise_range.h"
 #include "../../../util/noise/spot_noise.h"
 #include "../../../util/profiling.h"
+#include "../hash_value_noise.h"
 #include "../node_type_db.h"
 
 #ifdef VOXEL_ENABLE_FAST_NOISE_2
@@ -137,8 +141,137 @@ void add_fast_noise_lite_state_config(ShaderGenContext &ctx, const ZN_FastNoiseL
 
 #endif
 
+#ifdef VOXEL_ENABLE_GPU
+
+// GLSL twin of `pg::hash_value_noise_2d` in hash_value_noise.h. Keep both in sync.
+static const char *g_hash_value_noise_glsl = R"GLSL(
+float vg_hash_value_noise_lattice(vec2 p) {
+    uint x = uint(int(floor(p.x * 16.0)));
+    uint y = uint(int(floor(p.y * 16.0)));
+    uint h = (x * 0x8da6b343u) ^ (y * 0xd8163841u);
+    h = (h ^ (h >> 13u)) * 0x5bd1e995u;
+    h ^= h >> 15u;
+    return float(h >> 8u) / 16777216.0;
+}
+
+void vg_hash_value_noise_2d(vec2 p, out float value, out float dx, out float dy) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec2 du = 6.0 * f * (1.0 - f);
+    float a = vg_hash_value_noise_lattice(i);
+    float b = vg_hash_value_noise_lattice(i + vec2(1.0, 0.0));
+    float c = vg_hash_value_noise_lattice(i + vec2(0.0, 1.0));
+    float d = vg_hash_value_noise_lattice(i + vec2(1.0, 1.0));
+    value = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    dx = du.x * mix(b - a, d - c, u.y);
+    dy = du.y * mix(c - a, d - b, u.x);
+}
+)GLSL";
+
+#endif
+
 void register_noise_nodes(Span<NodeType> types) {
 	using namespace math;
+	{
+		// Value noise over an integer lattice hash, with partial derivatives (see hash_value_noise.h)
+		NodeType &t = types[VoxelGraphFunction::NODE_HASH_VALUE_NOISE_2D];
+		t.name = "HashValueNoise2D";
+		t.category = CATEGORY_GENERATE;
+		t.inputs.push_back(NodeType::Port("x", 0.f, VoxelGraphFunction::AUTO_CONNECT_X));
+		t.inputs.push_back(NodeType::Port("y", 0.f, VoxelGraphFunction::AUTO_CONNECT_Z));
+		t.outputs.push_back(NodeType::Port("value"));
+		t.outputs.push_back(NodeType::Port("dx"));
+		t.outputs.push_back(NodeType::Port("dy"));
+
+		t.process_buffer_func = [](Runtime::ProcessBufferContext &ctx) {
+			ZN_PROFILE_SCOPE_NAMED("NODE_HASH_VALUE_NOISE_2D");
+			const Runtime::Buffer &x = ctx.get_input(0);
+			const Runtime::Buffer &y = ctx.get_input(1);
+			Runtime::Buffer &out_value = ctx.get_output(0);
+			Runtime::Buffer &out_dx = ctx.get_output(1);
+			Runtime::Buffer &out_dy = ctx.get_output(2);
+			for (uint32_t i = 0; i < out_value.size; ++i) {
+				hash_value_noise_2d(x.data[i], y.data[i], out_value.data[i], out_dx.data[i], out_dy.data[i]);
+			}
+		};
+
+		// Min and max of the lattice corners in the input box, see hash_value_noise_range
+		t.range_analysis_func = [](Runtime::RangeAnalysisContext &ctx) {
+			const Interval x = ctx.get_input(0);
+			const Interval y = ctx.get_input(1);
+			float value_min;
+			float value_max;
+			float deriv_bound;
+			hash_value_noise_range(x.min, x.max, y.min, y.max, value_min, value_max, deriv_bound);
+			ctx.set_output(0, Interval(value_min, value_max));
+			ctx.set_output(1, Interval(-deriv_bound, deriv_bound));
+			ctx.set_output(2, Interval(-deriv_bound, deriv_bound));
+		};
+
+#ifdef VOXEL_ENABLE_GPU
+		t.shader_gen_func = [](ShaderGenContext &ctx) {
+			ctx.require_lib_code("vg_hash_value_noise", g_hash_value_noise_glsl);
+			ctx.add_format(
+					"vg_hash_value_noise_2d(vec2({}, {}), {}, {}, {});\n",
+					ctx.get_input_name(0),
+					ctx.get_input_name(1),
+					ctx.get_output_name(0),
+					ctx.get_output_name(1),
+					ctx.get_output_name(2)
+			);
+		};
+#endif
+	}
+
+	{
+		// Integer lattice hash at the input point, without interpolation (see hash_value_noise.h)
+		NodeType &t = types[VoxelGraphFunction::NODE_HASH_2D];
+		t.name = "Hash2D";
+		t.category = CATEGORY_GENERATE;
+		t.inputs.push_back(NodeType::Port("x", 0.f, VoxelGraphFunction::AUTO_CONNECT_X));
+		t.inputs.push_back(NodeType::Port("y", 0.f, VoxelGraphFunction::AUTO_CONNECT_Z));
+		t.outputs.push_back(NodeType::Port("value"));
+
+		t.process_buffer_func = [](Runtime::ProcessBufferContext &ctx) {
+			ZN_PROFILE_SCOPE_NAMED("NODE_HASH_2D");
+			const Runtime::Buffer &x = ctx.get_input(0);
+			const Runtime::Buffer &y = ctx.get_input(1);
+			Runtime::Buffer &out_value = ctx.get_output(0);
+			for (uint32_t i = 0; i < out_value.size; ++i) {
+				out_value.data[i] = hash_value_noise_lattice(x.data[i], y.data[i]);
+			}
+		};
+
+		// The hash only changes when floor(16 * p) changes, so a box inside one 1/16 cell per axis has one value.
+		// Otherwise the output is the full range of the hash.
+		t.range_analysis_func = [](Runtime::RangeAnalysisContext &ctx) {
+			const Interval x = ctx.get_input(0);
+			const Interval y = ctx.get_input(1);
+			const bool finite = std::isfinite(x.min) && std::isfinite(x.max) && std::isfinite(y.min) &&
+					std::isfinite(y.max);
+			if (finite && std::floor(16.f * x.min) == std::floor(16.f * x.max) &&
+					std::floor(16.f * y.min) == std::floor(16.f * y.max)) {
+				const float v = hash_value_noise_lattice(x.min, y.min);
+				ctx.set_output(0, Interval(v, v));
+			} else {
+				ctx.set_output(0, Interval(0.f, 1.f));
+			}
+		};
+
+#ifdef VOXEL_ENABLE_GPU
+		t.shader_gen_func = [](ShaderGenContext &ctx) {
+			ctx.require_lib_code("vg_hash_value_noise", g_hash_value_noise_glsl);
+			ctx.add_format(
+					"{} = vg_hash_value_noise_lattice(vec2({}, {}));\n",
+					ctx.get_output_name(0),
+					ctx.get_input_name(0),
+					ctx.get_input_name(1)
+			);
+		};
+#endif
+	}
+
 
 	{
 		struct Params {
@@ -955,3 +1088,5 @@ void register_noise_nodes(Span<NodeType> types) {
 }
 
 } // namespace zylann::voxel::pg
+
+#endif // VOXEL_GRAPH_NODES_NOISE_H

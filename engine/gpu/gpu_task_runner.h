@@ -67,6 +67,12 @@ public:
 
 	virtual void prepare(GPUTaskContext &ctx) = 0;
 	virtual void collect(GPUTaskContext &ctx) = 0;
+
+	// Checked by the runner before a task joins a batch. A cancelled task is deleted without being prepared or
+	// collected, so whoever waits on it must cope with its destruction (as with a runner shutdown).
+	virtual bool is_cancelled() const {
+		return false;
+	}
 };
 
 // Runs tasks that schedules compute shaders and collects their results.
@@ -80,9 +86,12 @@ public:
 	void push(IGPUTask *task);
 	unsigned int get_pending_task_count() const;
 	bool is_running() const;
+	// True while the thread owns a live RenderingDevice. `is_running()` stays true when the device could not be created.
+	bool is_usable() const;
 
 private:
 	void thread_func();
+	void delete_shared_tasks();
 
 	RenderingDevice *_rendering_device = nullptr;
 	// mutable Mutex _rendering_device_ptr_mutex;
@@ -99,6 +108,7 @@ private:
 	// Since we already have a thread pool, this thread is supposed to be mostly sleeping or waiting.
 	Thread _thread;
 	bool _running = false;
+	std::atomic_bool _device_ready = false;
 	std::atomic_uint32_t _pending_count = 0;
 };
 

@@ -15,6 +15,8 @@ struct InstanceLoadingTaskOutput {
 	// Tells which parts of the block contain edited data (non-generated).
 	// When data chunks are half the size of render chunks, this is 8 bits in XYZ order.
 	uint8_t edited_mask;
+	// Identifies the request that produced this result. Results of superseded requests are discarded.
+	uint32_t request_id = 0;
 	StdVector<Transform3f> transforms;
 };
 

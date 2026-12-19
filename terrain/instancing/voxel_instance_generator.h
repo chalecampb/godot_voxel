@@ -113,6 +113,12 @@ public:
 	void set_max_slope_falloff_degrees(float p_degrees);
 	float get_max_slope_falloff_degrees() const;
 
+	void set_max_slope_noise(Ref<Noise> noise);
+	Ref<Noise> get_max_slope_noise() const;
+
+	void set_max_slope_noise_degrees(float p_degrees);
+	float get_max_slope_noise_degrees() const;
+
 	void set_min_height(float h);
 	float get_min_height() const;
 
@@ -124,6 +130,12 @@ public:
 
 	void set_max_height_falloff(float f);
 	float get_max_height_falloff() const;
+
+	void set_min_height_noise(Ref<Noise> noise);
+	Ref<Noise> get_min_height_noise() const;
+
+	void set_min_height_noise_distance(float p_distance);
+	float get_min_height_noise_distance() const;
 
 	void set_random_vertical_flip(bool flip);
 	bool get_random_vertical_flip() const;
@@ -167,6 +179,12 @@ public:
 	void set_snap_to_generator_sdf_sample_count(int new_sample_count);
 	int get_snap_to_generator_sdf_sample_count() const;
 
+	// When enabled, each candidate instance draws its random values from a seed computed from the world-space
+	// positions of the mesh vertex or triangle it was emitted from, and from the layer ID. This makes instances on
+	// unchanged geometry reproducible when a block is generated again after its mesh changed elsewhere.
+	void set_geometry_seeding_enabled(bool enabled);
+	bool is_geometry_seeding_enabled() const;
+
 	static inline int get_octant_index(const Vector3f pos, float half_block_size) {
 		return get_octant_index(pos.x > half_block_size, pos.y > half_block_size, pos.z > half_block_size);
 	}
@@ -182,6 +200,7 @@ public:
 
 private:
 	void _on_noise_changed();
+	void _on_min_height_noise_changed();
 	void _on_noise_graph_changed();
 
 	PackedInt32Array _b_get_voxel_material_filter_array() const;
@@ -201,14 +220,19 @@ private:
 	float _max_height = std::numeric_limits<float>::max();
 	float _min_height_falloff = 0.0f;
 	float _max_height_falloff = 0.0f;
+	Ref<Noise> _min_height_noise;
+	float _min_height_noise_distance = 0.f;
 
 	float _min_slope_degrees = 0.f;
 	float _max_slope_degrees = 180.f;
 	float _min_slope_falloff_degrees = 0.f;
 	float _max_slope_falloff_degrees = 0.f;
+	Ref<Noise> _max_slope_noise;
+	float _max_slope_noise_degrees = 0.f;
 
 	bool _random_vertical_flip = false;
 	bool _random_rotation = true;
+	bool _geometry_seeding_enabled = false;
 	EmitMode _emit_mode = EMIT_FROM_VERTICES;
 	Distribution _scale_distribution = DISTRIBUTION_QUADRATIC;
 	Ref<Noise> _noise;

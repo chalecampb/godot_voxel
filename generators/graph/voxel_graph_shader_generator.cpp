@@ -9,6 +9,7 @@
 #include "../../util/string/format.h"
 #include "node_type_db.h"
 #include "voxel_graph_compiler.h"
+#include "voxel_graph_script_node.h"
 #include <sstream>
 
 namespace zylann::voxel::pg {
@@ -46,7 +47,7 @@ CompilationResult generate_shader(
 
 	ProgramGraph expanded_graph;
 	const CompilationResult expand_result =
-			expand_graph(p_graph, expanded_graph, input_defs, nullptr, type_db, nullptr, true);
+			expand_graph(p_graph, expanded_graph, input_defs, nullptr, type_db, nullptr, true, true);
 	if (!expand_result.success) {
 		return expand_result;
 	}
@@ -239,6 +240,7 @@ CompilationResult generate_shader(
 		codegen.indent();
 
 		ShaderGenContext ctx(
+				node_id,
 				node.params,
 				to_span(input_names, node.inputs.size()),
 				to_span(output_names, node.outputs.size()),

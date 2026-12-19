@@ -24,6 +24,8 @@ class BufferedTaskScheduler;
 //
 class VoxelLodTerrainUpdateTask : public IThreadedTask {
 public:
+	enum class MeshUpdatePolicy : uint8_t { ACTIVE_ONLY, REQUESTED };
+
 	VoxelLodTerrainUpdateTask( 
 			std::shared_ptr<VoxelData> p_data, 
 			std::shared_ptr<VoxelLodTerrainUpdateData> p_update_data, 
@@ -69,16 +71,27 @@ public:
 			VoxelLodTerrainUpdateData::MeshBlockState &block,
 			const Vector3i bpos,
 			StdVector<VoxelLodTerrainUpdateData::MeshToUpdate> &blocks_pending_update,
-			const bool require_visual
+			const bool require_visual,
+			const MeshUpdatePolicy policy = MeshUpdatePolicy::ACTIVE_ONLY
 	) {
 		if (block.state != VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT) {
-			if (block.visual_active || block.collision_active) {
+			const VoxelLodTerrainUpdateData::MeshState current = block.state;
+			// A block edited while its first load was in flight receives a stale result, which leaves its loaded flag
+			// false. Nothing else re-queues it once the edit is applied, so it must be scheduled again here.
+			const bool awaiting_first_load =
+					(current == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT ||
+							current == VoxelLodTerrainUpdateData::MESH_UP_TO_DATE) &&
+					((block.mesh_viewers.get() > 0 && !block.visual_loaded.load()) ||
+							(block.collision_viewers.get() > 0 && !block.collision_loaded.load()));
+			const bool requested_and_loaded = policy == MeshUpdatePolicy::REQUESTED &&
+					(block.mesh_viewers.get() > 0 || block.collision_viewers.get() > 0) &&
+					(block.visual_loaded.load() || block.collision_loaded.load());
+			if (block.visual_active || block.collision_active || awaiting_first_load || requested_and_loaded) {
 				// Schedule an update
 				block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
 				block.update_list_index = blocks_pending_update.size();
-				blocks_pending_update.push_back(
-						VoxelLodTerrainUpdateData::MeshToUpdate{ bpos, TaskCancellationToken(), require_visual }
-				);
+				blocks_pending_update.push_back(VoxelLodTerrainUpdateData::MeshToUpdate{
+						bpos, TaskCancellationToken(), require_visual });
 			} else {
 				// Just mark it as needing update, so the visibility system will schedule its update when needed.
 				block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;

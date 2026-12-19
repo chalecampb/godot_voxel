@@ -6,6 +6,7 @@
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_blocky_model_mesh.h"
 #include "../../storage/voxel_data.h"
+#include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/image.h"
 #include "../../util/testing/test_macros.h"
 #include "test_util.h"
@@ -364,6 +365,41 @@ void test_sdf_hemisphere() {
 	ZN_TEST_ASSERT(shape(Vector3f(0, 0.5, 0)) > 0);
 	ZN_TEST_ASSERT(shape(Vector3f(0, -0.5, 0)) < 0);
 	ZN_TEST_ASSERT(shape(Vector3f(2, 0, 0)) > 0);
+}
+
+// Requirements: WRLD-11, WRLD-21, WRLD-08
+void test_sdf_buffer_shape_samples_at_cell_centres() {
+	// Sample i of a baked buffer is at (i + 0.5) cells, so the shape must return it exactly at the cell centres.
+	const Vector3i size(4, 6, 5);
+	StdVector<float> samples;
+	samples.resize(size.x * size.y * size.z);
+	// Index layout used by the shape: y is fastest, then x, then z.
+	auto index_of = [&size](int x, int y, int z) { return y + x * size.y + z * size.y * size.x; };
+	auto value_of = [](int x, int y, int z) { return float((x * 31 + y * 17 + z * 5) % 23) - 11.f; };
+	for (int z = 0; z < size.z; ++z) {
+		for (int x = 0; x < size.x; ++x) {
+			for (int y = 0; y < size.y; ++y) {
+				samples[index_of(x, y, z)] = value_of(x, y, z);
+			}
+		}
+	}
+
+	ops::SdfBufferShape shape;
+	shape.buffer = Span<const float>(samples.data(), samples.size());
+	shape.buffer_size = size;
+	shape.world_to_buffer = Transform3D();
+	shape.isolevel = 0.f;
+	shape.sdf_scale = 1.f;
+
+	for (int z = 0; z < size.z; ++z) {
+		for (int x = 0; x < size.x; ++x) {
+			for (int y = 0; y < size.y; ++y) {
+				const Vector3f centre(x + 0.5f, y + 0.5f, z + 0.5f);
+				const float expected = value_of(x, y, z);
+				ZN_TEST_ASSERT(Math::abs(shape(centre) - expected) < 1e-4f);
+			}
+		}
+	}
 }
 
 } // namespace zylann::voxel::tests
