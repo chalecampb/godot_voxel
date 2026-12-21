@@ -20,6 +20,7 @@
 #include "voxel/test_first_load_requeue.h"
 #include "voxel/test_lod_mesh_update_scheduling.h"
 #include "voxel/test_instancer_exclusion.h"
+#include "voxel/test_instancer_query_transforms.h"
 #include "voxel/test_multimesh_instance_decode.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
@@ -223,6 +224,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_multimesh_decode_stride_16_sentinel);
 	VOXEL_TEST(test_multimesh_decode_empty_input);
 	VOXEL_TEST(test_multimesh_decode_clamps_count_to_buffer);
+	VOXEL_TEST(test_multimesh_query_applies_block_transform);
+	VOXEL_TEST(test_multimesh_query_area_filter);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 	VOXEL_TEST(test_instance_generator_min_height_noise_default_is_inert);
 	VOXEL_TEST(test_instance_generator_min_height_noise_moves_the_limit);
