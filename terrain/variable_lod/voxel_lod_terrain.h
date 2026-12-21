@@ -135,6 +135,14 @@ public:
 	bool get_generator_use_gpu() const;
 #endif
 
+	// Opt-in: generate the base blocks edits need on the generator's GPU path when it is usable (CPU otherwise).
+	// Edits then block their calling thread while the GPU works, so only enable it where edits run on a worker.
+	void set_gpu_edit_generation(bool enabled);
+	bool get_gpu_edit_generation() const;
+	// How many blocks edits had generated on each path since creation.
+	int get_gpu_generated_edit_block_count() const;
+	int get_cpu_generated_edit_block_count() const;
+
 	void set_cache_generated_blocks(bool enabled);
 	bool get_cache_generated_blocks() const;
 
