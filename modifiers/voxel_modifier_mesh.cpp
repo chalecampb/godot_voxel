@@ -58,7 +58,7 @@ void VoxelModifierMesh::apply(VoxelModifierContext ctx) const {
 	shape.buffer = buffer_sdf;
 	shape.buffer_size = buffer.get_size();
 	shape.isolevel = _isolevel;
-	shape.sdf_scale = math::get_largest_coord(model_to_world.get_basis().get_scale());
+	shape.sdf_scale = math::get_largest_coord(model_to_world.get_basis().get_scale().abs());
 	shape.world_to_buffer = buffer_to_world.affine_inverse();
 
 	switch (get_operation()) {
