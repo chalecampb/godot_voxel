@@ -51,6 +51,7 @@
 
 #ifdef VOXEL_ENABLE_MODIFIERS
 #include "voxel/test_modifier_boxes.h"
+#include "voxel/test_modifier_uniform_block.h"
 #endif
 
 namespace zylann::voxel::tests {
@@ -153,6 +154,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #ifdef VOXEL_ENABLE_MODIFIERS
 	VOXEL_TEST(test_modifier_invalidation_box_contains_fractional_aabb);
 	VOXEL_TEST(test_modifier_stack_applies_to_fractional_high_face);
+	VOXEL_TEST(test_modifier_applies_over_uniform_block);
+	VOXEL_TEST(test_modifier_uniform_block_shortcut_kept_without_modifier);
 #endif
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #ifdef VOXEL_ENABLE_GPU

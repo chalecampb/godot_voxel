@@ -72,6 +72,7 @@ def get_sources(env, is_editor_build):
         "storage/metadata/*.cpp",
 
         "generators/generate_block_task.cpp",
+        "generators/generate_broad_block.cpp",
         "generators/voxel_generator_script.cpp",
         "generators/voxel_generator.cpp",
 
@@ -240,6 +241,7 @@ def get_sources(env, is_editor_build):
 
         if tests_enabled:
             sources += ["tests/voxel/test_modifier_boxes.cpp"]
+            sources += ["tests/voxel/test_modifier_uniform_block.cpp"]
     
     if sqlite_enabled:
         env.Append(CPPDEFINES={"VOXEL_ENABLE_SQLITE": 1})
