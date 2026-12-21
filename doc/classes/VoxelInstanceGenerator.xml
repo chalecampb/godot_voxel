@@ -29,6 +29,13 @@
 		<member name="emit_mode" type="int" setter="set_emit_mode" getter="get_emit_mode" enum="VoxelInstanceGenerator.EmitMode" default="0">
 			In which way instances are primarily emitted.
 		</member>
+		<member name="geometry_seeding_enabled" type="bool" setter="set_geometry_seeding_enabled" getter="is_geometry_seeding_enabled" default="false">
+			If enabled, the random values of each instance (position in its triangle, rotation, scale, and the outcome of slope, height and noise falloffs) are derived from the world-space positions of the mesh vertices it was emitted from, and from the layer ID, instead of from the position of the block alone.
+			This makes instances on unchanged geometry reproducible: when a block is generated again after its mesh changed elsewhere (for example after a voxel edit), instances located on triangles that did not change keep the exact same transform, and only instances near the change differ.
+			Vertex positions are quantized to 1/1024 of a unit. In [constant EMIT_FROM_FACES] and [constant EMIT_ONE_PER_TRIANGLE] modes, the amount of instances in a triangle is [code]floor(area * density)[/code], plus one with a probability equal to the remainder.
+			Note: [constant EMIT_FROM_FACES_FAST] cannot be made reproducible. With this option enabled, it behaves like [constant EMIT_FROM_FACES].
+			Note: generated instances will differ from the ones generated without this option.
+		</member>
 		<member name="jitter" type="float" setter="set_jitter" getter="get_jitter" default="1.0">
 			Controls randomness of spawning position when [member emit_mode] is set to [constant EMIT_ONE_PER_TRIANGLE].
 		</member>

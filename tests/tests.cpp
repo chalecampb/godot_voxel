@@ -246,6 +246,13 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_instancer_exclusion_filter_preserves_order);
 	VOXEL_TEST(test_instancer_exclusion_refresh_queue);
 	VOXEL_TEST(test_instancer_exclusion_stale_result_rejected);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_reproduces_unchanged_triangles);
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+	VOXEL_TEST(test_instance_generator_geometry_seeding_survives_sdf_edit);
+#endif
+	VOXEL_TEST(test_instance_generator_geometry_seeding_layer_decorrelation);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_density);
+	VOXEL_TEST(test_instance_generator_geometry_seeding_modes);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
