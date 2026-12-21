@@ -100,9 +100,18 @@ public:
 	// Only use on GPU task thread
 	RID get_rid() const;
 
+	// Creates a texture with the same content on `rd`, which may be a different device than the one owning this resource
+	// (for example the main RenderingDevice, see `VoxelGeneratorGraph::debug_sample_gpu`). The caller owns the returned
+	// texture and must free it with `ComputeShaderResourceInternal::clear`. Only textures created from images or curves
+	// can be copied; for other resources the returned texture has no RID.
+	ComputeShaderResourceInternal create_texture_copy(RenderingDevice &rd) const;
+
 private:
 	ComputeShaderResourceInternal::Type _type = ComputeShaderResourceInternal::TYPE_UNINITIALIZED;
 	ComputeShaderResourceInternal _internal;
+	// Source data kept so the texture can be recreated on another device. Only set for textures.
+	Ref<Image> _source_image;
+	Ref<Curve> _source_curve;
 };
 
 // Converts a 3D transform into a 4x4 matrix with a layout usable in GLSL.
