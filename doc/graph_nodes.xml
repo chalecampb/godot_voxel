@@ -332,6 +332,19 @@
 			Returns the squared distances from `(x, y)` to the nearest jittered point (`f1`) and to the second nearest (`f2`). Each unit cell holds one point at `(i + margin + jitter * hash, j + margin + jitter * hash)`, and the 3x3 cells around the input are searched. `margin` and `jitter` must be non-negative and their sum must not exceed 1.
 		</description>
 	</node>
+	<node name="PlaneEnvelope2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="z" default_value="0"/>
+		<output name="height"/>
+		<output name="dx"/>
+		<output name="dz"/>
+		<parameter name="planes_per_peak" type="int" default_value="6"/>
+		<parameter name="peaks" type="PackedFloat32Array" default_value=""/>
+		<parameter name="floor" type="float" default_value="0"/>
+		<description>
+			Height is the maximum over peaks of each peak's lower envelope, meaning the minimum over that peak's planes, floored at `floor`. Also outputs the gradient `(dx, dz)` of the plane that attains it. `peaks` is a flat list: for each peak, `cx`, `cz`, then `h0`, `kx`, `kz` for each of `planes_per_peak` planes. Its length must be a multiple of `2 + 3 * planes_per_peak`, there can be at most 256 peaks, and every value and `floor` must be finite.
+		</description>
+	</node>
 	<node name="Noise3D" category="Noise">
 		<input name="x" default_value="0"/>
 		<input name="y" default_value="0"/>
