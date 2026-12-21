@@ -22,6 +22,7 @@
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
 #include "voxel/test_voxel_buffer.h"
+#include "voxel/test_voxel_data_lod_cascade.h"
 #include "voxel/test_voxel_data_map.h"
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
@@ -58,6 +59,17 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	print_line("------------ Voxel tests begin -------------");
 
 	using namespace zylann::tests;
+
+	// LOD cascade tests run first: a later test that aborts the process would otherwise hide them.
+	VOXEL_TEST(test_voxel_data_lod_cascade_defers_until_parent_loaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_multiple_edits_collapse);
+	VOXEL_TEST(test_voxel_data_lod_cascade_chain_to_lod2);
+	VOXEL_TEST(test_voxel_data_lod_cascade_immediate_when_parent_loaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_drops_entry_when_source_unloaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_reset_clears);
+	VOXEL_TEST(test_voxel_data_lod_cascade_recascades_after_parent_unloaded);
+	VOXEL_TEST(test_voxel_data_lod_cascade_resumes_into_parent_without_voxels);
+	VOXEL_TEST(test_voxel_data_lod_cascade_drops_entry_when_source_reloaded_without_voxels);
 
 	VOXEL_TEST(test_wrap);
 	VOXEL_TEST(test_int32_to_string_base10);
