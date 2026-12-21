@@ -320,6 +320,22 @@ Outputs: `value`
 
 Returns the integer lattice hash at `(x, y)` without interpolation: the input is quantised to a 1/16 grid and hashed, so non-integer inputs hash to the cell they fall in. Lattice values are bit-identical on every processor and graphics device. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
 
+### SlopeCellNoise2D
+
+Inputs: `x`, `z`, `slope_x`, `slope_z`, `strength`
+Outputs: `out`
+Parameters: `octaves`, `frequency`, `gain`, `lacunarity`, `offset_x`, `offset_z`, `amplitude`, `direction_exponent`, `direction_floor`, `slope_feedback`, `jitter`, `salt_x`, `salt_y`
+
+Cell noise whose cell phases follow a slope. Each octave is a weighted mean of cosines over the 3x3 jittered cells around `(x, z)`, with phase direction given by `(slope_x, slope_z)`. The slope is scaled by `strength`-independent direction terms and, when `slope_feedback` is non-zero, updated by each octave's gradient. Output is `out` in the range [-A, A], where A is `amplitude` times the largest magnitude of `strength` times the sum of `gain` powers over `octaves`. Octaves must be between 1 and 8, `frequency` and `lacunarity` must be positive, `jitter` must be between 0 and 1, and `direction_floor` must be positive.
+
+### HashCellular2D
+
+Inputs: `x`, `y`
+Outputs: `f1`, `f2`
+Parameters: `jitter`, `margin`, `salt_x`, `salt_y`
+
+Returns the squared distances from `(x, y)` to the nearest jittered point (`f1`) and to the second nearest (`f2`). Each unit cell holds one point at `(i + margin + jitter * hash, j + margin + jitter * hash)`, and the 3x3 cells around the input are searched. `margin` and `jitter` must be non-negative and their sum must not exceed 1.
+
 ### Noise3D
 
 Inputs: `x`, `y`, `z`

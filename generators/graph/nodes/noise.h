@@ -1,3 +1,6 @@
+#ifndef VOXEL_GRAPH_NODES_NOISE_H
+#define VOXEL_GRAPH_NODES_NOISE_H
+
 #include "../../../util/godot/classes/fast_noise_lite.h"
 #include "../../../util/noise/fast_noise_lite/fast_noise_lite.h"
 #include "../../../util/noise/fast_noise_lite/fast_noise_lite_range.h"
@@ -1085,3 +1088,5 @@ void register_noise_nodes(Span<NodeType> types) {
 }
 
 } // namespace zylann::voxel::pg
+
+#endif // VOXEL_GRAPH_NODES_NOISE_H
