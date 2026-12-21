@@ -19,6 +19,8 @@
 #include "../../util/string/std_string.h"
 #include "../../util/testing/test_macros.h"
 #include "test_util.h"
+#include <cmath>
+#include <limits>
 #include <sstream>
 
 #ifdef VOXEL_ENABLE_FAST_NOISE_2
@@ -2858,6 +2860,147 @@ void test_voxel_graph_xz_caching() {
 					));
 				}
 				ZN_TEST_ASSERT(equal);
+			}
+		}
+	}
+}
+
+// Interval arithmetic must never produce NaN bounds from unbounded ranges, and an exact zero times anything is exactly
+// zero. Otherwise a NaN range is turned into a finite, wrong single value by clamp-like functions (smoothstep), which
+// the optimized execution map and block shortcuts then trust.
+void test_interval_zero_times_unbounded() {
+	using math::Interval;
+	const real_t inf = std::numeric_limits<real_t>::infinity();
+
+	const Interval unbounded_above(-300, inf);
+	const Interval zero = Interval::from_single_value(0);
+
+	const Interval a = unbounded_above * zero;
+	ZN_TEST_ASSERT(a.min == 0 && a.max == 0);
+	// Reversed operands
+	const Interval b = zero * unbounded_above;
+	ZN_TEST_ASSERT(b.min == 0 && b.max == 0);
+	// Scalar zero times an unbounded range
+	const Interval c = unbounded_above * real_t(0);
+	ZN_TEST_ASSERT(c.min == 0 && c.max == 0);
+	const Interval d = Interval::from_infinity() * real_t(0);
+	ZN_TEST_ASSERT(d.min == 0 && d.max == 0);
+	// Division by a scalar zero goes through multiplication by infinity
+	const Interval d2 = zero / real_t(0);
+	ZN_TEST_ASSERT(d2.min == 0 && d2.max == 0);
+
+	// Non-zero operands are unchanged
+	const Interval e = unbounded_above * Interval::from_single_value(1);
+	ZN_TEST_ASSERT(e.min == -300 && e.max == inf);
+	const Interval f = unbounded_above * Interval(2, 3);
+	ZN_TEST_ASSERT(f.min == -900 && f.max == inf);
+	const Interval g = Interval(-2, 3) * Interval(-4, 5);
+	ZN_TEST_ASSERT(g.min == -12 && g.max == 15);
+
+	// Zero times unbounded plus five is exactly five, and its smoothstep is exactly the single value 1
+	const Interval h = a + real_t(5);
+	ZN_TEST_ASSERT(h.min == 5 && h.max == 5);
+	const Interval s = math::smoothstep(real_t(0), real_t(1), h);
+	ZN_TEST_ASSERT(s.min == 1 && s.max == 1);
+
+	// Other operations that used to be able to produce NaN
+	const Interval one_to_inf(1, inf);
+	const Interval div = Interval::from_infinity() / one_to_inf;
+	ZN_TEST_ASSERT(!std::isnan(div.min) && !std::isnan(div.max));
+	ZN_TEST_ASSERT(div.min == -inf && div.max == inf);
+	const Interval l = math::lerp(Interval::from_infinity(), Interval::from_infinity(), zero);
+	ZN_TEST_ASSERT(!std::isnan(l.min) && !std::isnan(l.max));
+}
+
+void test_voxel_graph_zero_times_unbounded_range() {
+	// SDF = y - 100 * smoothstep(0, 1, pow(x, 1.35) * 0 + 5).
+	// The real value of the smoothstep is always 1, so SDF = y - 100. Range analysis used to compute NaN for
+	// pow(x, 1.35) * 0 (decimal powers have an unbounded range), then a smoothstep range of exactly 0, so the optimized
+	// execution map filled the smoothstep with 0 and block shortcuts used the wrong output range.
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	Ref<VoxelGraphFunction> func = generator->get_main_function();
+	ZN_ASSERT(func.is_valid());
+
+	const uint32_t n_x = func->create_node(VoxelGraphFunction::NODE_INPUT_X);
+	const uint32_t n_y = func->create_node(VoxelGraphFunction::NODE_INPUT_Y);
+	const uint32_t n_pow = func->create_node(VoxelGraphFunction::NODE_POW);
+	const uint32_t n_zero = func->create_node(VoxelGraphFunction::NODE_CONSTANT);
+	const uint32_t n_mul0 = func->create_node(VoxelGraphFunction::NODE_MULTIPLY);
+	const uint32_t n_add5 = func->create_node(VoxelGraphFunction::NODE_ADD);
+	const uint32_t n_smooth = func->create_node(VoxelGraphFunction::NODE_SMOOTHSTEP);
+	const uint32_t n_mul100 = func->create_node(VoxelGraphFunction::NODE_MULTIPLY);
+	const uint32_t n_sub = func->create_node(VoxelGraphFunction::NODE_SUBTRACT);
+	const uint32_t n_out = func->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF);
+
+	func->set_node_default_input_by_name(n_pow, "p", 1.35f);
+	func->set_node_param(n_zero, 0, 0.f);
+	func->set_node_default_input(n_add5, 1, 5.f);
+	func->set_node_param(n_smooth, 0, 0.f);
+	func->set_node_param(n_smooth, 1, 1.f);
+	func->set_node_default_input(n_mul100, 1, 100.f);
+
+	func->add_connection(n_x, 0, n_pow, 0);
+	func->add_connection(n_pow, 0, n_mul0, 0);
+	func->add_connection(n_zero, 0, n_mul0, 1);
+	func->add_connection(n_mul0, 0, n_add5, 0);
+	func->add_connection(n_add5, 0, n_smooth, 0);
+	func->add_connection(n_smooth, 0, n_mul100, 0);
+	func->add_connection(n_y, 0, n_sub, 0);
+	func->add_connection(n_mul100, 0, n_sub, 1);
+	func->add_connection(n_sub, 0, n_out, 0);
+
+	const pg::CompilationResult result = generator->compile(false);
+	ZN_TEST_ASSERT_MSG(
+			result.success, String("Failed to compile graph: {0}: {1}").format(varray(result.node_id, result.message))
+	);
+
+	// The true SDF is y - 100: the surface is at y = 100. Boxes are above, across and below it.
+	const Vector3i block_size(16, 16, 16);
+	const int origins_y[] = { 64, 80, 92, 96, 100, 104, 112, 128 };
+	const float clip = generator->get_sdf_clip_threshold();
+
+	for (const bool use_optimized_execution_map : { true, false }) {
+		generator->set_use_optimized_execution_map(use_optimized_execution_map);
+
+		for (const int origin_y : origins_y) {
+			const Vector3i origin(16, origin_y, 16);
+
+			VoxelBuffer block(VoxelBuffer::ALLOCATOR_DEFAULT);
+			block.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_32_BIT);
+			block.create(block_size);
+			generator->generate_block(VoxelGenerator::VoxelQueryData{ block, origin, 0 });
+
+			// The analysed range must contain the real values
+			const math::Interval range = generator->debug_analyze_range(origin, origin + block_size, false);
+			ZN_TEST_ASSERT(range.min <= float(origin_y - 100));
+			ZN_TEST_ASSERT(range.max >= float(origin_y + block_size.y - 1 - 100));
+
+			for (int z = 0; z < block_size.z; z += 5) {
+				for (int x = 0; x < block_size.x; x += 5) {
+					for (int y = 0; y < block_size.y; ++y) {
+						const float expected = float(origin_y + y - 100);
+						const float got = block.get_voxel_f(x, y, z, VoxelBuffer::CHANNEL_SDF);
+						// Beyond the clip threshold the generator may output a clipped value, so only the sign has to
+						// match. Near the surface the value must be exact.
+						const bool ok = (std::abs(expected) <= clip) ? (std::abs(got - expected) < 0.01f)
+																	 : ((got > 0.f) == (expected > 0.f));
+						if (!ok) {
+							ZN_PRINT_ERROR(format(
+									"Wrong SDF at origin {} voxel ({}, {}, {}): got {}, expected {} (optimized "
+									"execution map: {})",
+									origin,
+									x,
+									y,
+									z,
+									got,
+									expected,
+									use_optimized_execution_map
+							));
+						}
+						ZN_TEST_ASSERT(ok);
+					}
+				}
 			}
 		}
 	}

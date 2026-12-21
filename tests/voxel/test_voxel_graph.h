@@ -48,6 +48,8 @@ void test_voxel_graph_broad_block();
 void test_voxel_graph_set_default_input_by_name();
 void test_voxel_graph_get_io_indices();
 void test_voxel_graph_xz_caching();
+void test_interval_zero_times_unbounded();
+void test_voxel_graph_zero_times_unbounded_range();
 
 } // namespace zylann::voxel::tests
 
