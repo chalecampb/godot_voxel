@@ -3695,11 +3695,12 @@ void test_interval_zero_times_unbounded() {
 	ZN_TEST_ASSERT(!std::isnan(l.min) && !std::isnan(l.max));
 }
 
-void test_voxel_graph_zero_times_unbounded_range() {
-	// SDF = y - 100 * smoothstep(0, 1, pow(x, 1.35) * 0 + 5).
-	// The real value of the smoothstep is always 1, so SDF = y - 100. Range analysis used to compute NaN for
-	// pow(x, 1.35) * 0 (decimal powers have an unbounded range), then a smoothstep range of exactly 0, so the optimized
-	// execution map filled the smoothstep with 0 and block shortcuts used the wrong output range.
+// SDF = y - 100 * smoothstep(0, 1, U * 0 + 5), where U has an unbounded range: pow(x, 1.35) for x > 0 (decimal powers
+// have an unbounded range), or 1 / x over a box where x spans 0 (division by an interval containing 0).
+// The real value of the smoothstep is always 1, so SDF = y - 100. Range analysis used to compute NaN for U * 0, then a
+// smoothstep range of exactly 0, so the optimized execution map filled the smoothstep with 0 and block shortcuts used
+// the wrong output range.
+static void test_zero_times_unbounded_range_graph(const bool use_divide) {
 	Ref<VoxelGeneratorGraph> generator;
 	generator.instantiate();
 	Ref<VoxelGraphFunction> func = generator->get_main_function();
@@ -3707,7 +3708,7 @@ void test_voxel_graph_zero_times_unbounded_range() {
 
 	const uint32_t n_x = func->create_node(VoxelGraphFunction::NODE_INPUT_X);
 	const uint32_t n_y = func->create_node(VoxelGraphFunction::NODE_INPUT_Y);
-	const uint32_t n_pow = func->create_node(VoxelGraphFunction::NODE_POW);
+	const uint32_t n_pow = func->create_node(use_divide ? VoxelGraphFunction::NODE_DIVIDE : VoxelGraphFunction::NODE_POW);
 	const uint32_t n_zero = func->create_node(VoxelGraphFunction::NODE_CONSTANT);
 	const uint32_t n_mul0 = func->create_node(VoxelGraphFunction::NODE_MULTIPLY);
 	const uint32_t n_add5 = func->create_node(VoxelGraphFunction::NODE_ADD);
@@ -3716,14 +3717,18 @@ void test_voxel_graph_zero_times_unbounded_range() {
 	const uint32_t n_sub = func->create_node(VoxelGraphFunction::NODE_SUBTRACT);
 	const uint32_t n_out = func->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF);
 
-	func->set_node_default_input_by_name(n_pow, "p", 1.35f);
+	if (use_divide) {
+		func->set_node_default_input(n_pow, 0, 1.f); // 1 / x
+	} else {
+		func->set_node_default_input_by_name(n_pow, "p", 1.35f);
+	}
 	func->set_node_param(n_zero, 0, 0.f);
 	func->set_node_default_input(n_add5, 1, 5.f);
 	func->set_node_param(n_smooth, 0, 0.f);
 	func->set_node_param(n_smooth, 1, 1.f);
 	func->set_node_default_input(n_mul100, 1, 100.f);
 
-	func->add_connection(n_x, 0, n_pow, 0);
+	func->add_connection(n_x, 0, n_pow, use_divide ? 1 : 0);
 	func->add_connection(n_pow, 0, n_mul0, 0);
 	func->add_connection(n_zero, 0, n_mul0, 1);
 	func->add_connection(n_mul0, 0, n_add5, 0);
@@ -3747,7 +3752,8 @@ void test_voxel_graph_zero_times_unbounded_range() {
 		generator->set_use_optimized_execution_map(use_optimized_execution_map);
 
 		for (const int origin_y : origins_y) {
-			const Vector3i origin(16, origin_y, 16);
+			// The divisor box must span 0
+			const Vector3i origin(use_divide ? -8 : 16, origin_y, 16);
 
 			VoxelBuffer block(VoxelBuffer::ALLOCATOR_DEFAULT);
 			block.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_32_BIT);
@@ -3787,6 +3793,11 @@ void test_voxel_graph_zero_times_unbounded_range() {
 			}
 		}
 	}
+}
+
+void test_voxel_graph_zero_times_unbounded_range() {
+	test_zero_times_unbounded_range_graph(false);
+	test_zero_times_unbounded_range_graph(true);
 }
 
 } // namespace zylann::voxel::tests
