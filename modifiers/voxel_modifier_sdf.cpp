@@ -43,7 +43,7 @@ void VoxelModifierSdf::update_base_shader_data_no_lock() {
 	transform3d_to_mat4(get_transform().affine_inverse(), to_span(base_params.world_to_model));
 	base_params.operation = get_operation();
 	base_params.smoothness = get_smoothness();
-	base_params.sd_scale = get_largest_coord(get_transform().get_basis().get_scale());
+	base_params.sd_scale = get_largest_coord(get_transform().get_basis().get_scale().abs());
 	PackedByteArray pba0;
 	godot::copy_bytes_to(pba0, base_params);
 
