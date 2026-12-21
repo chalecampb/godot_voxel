@@ -834,7 +834,9 @@ void VoxelGraphScriptNode::set_script_path(String path) {
 		set_attached_script(Variant());
 		return;
 	}
-	reload_script_contract(path);
+	// Duplicating a script node re-runs this path, so use the cached script. An explicit
+	// reload (reload_attached_script) still replaces the cache.
+	_apply_script_contract(path, false);
 	emit_changed_deferred();
 }
 
@@ -853,16 +855,22 @@ void VoxelGraphScriptNode::set_attached_script(Variant script) {
 		clear_contract(String(), String());
 		return;
 	}
-	reload_script_contract(script_ref->get_path());
+	_apply_script_contract(script_ref->get_path(), false);
 }
 
 bool VoxelGraphScriptNode::reload_script_contract(String script_path) {
+	return _apply_script_contract(script_path, true);
+}
+
+bool VoxelGraphScriptNode::_apply_script_contract(String script_path, bool p_replace_cache) {
 	if (script_path.is_empty()) {
 		add_error("Script path is empty.");
 		return false;
 	}
 
-	Ref<Resource> resource = zylann::godot::reload_resource(script_path);
+	// CACHE_MODE_REPLACE re-reads the script from disk and overwrites the cached GDScript from
+	// whichever thread runs it. Only an explicit reload asks for that.
+	Ref<Resource> resource = p_replace_cache ? zylann::godot::reload_resource(script_path) : zylann::godot::load_resource(script_path);
 	Ref<Script> script = resource;
 
 	if (script.is_null()) {
