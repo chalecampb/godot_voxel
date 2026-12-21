@@ -239,6 +239,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 						task->mesh_block_size = static_cast<int>(_instance_block_size) << _lod_index;
 						task->lod_index = _lod_index;
 						task->edited_mask = layer.edited_mask;
+						task->request_id = request_id;
 						task->up_mode = _up_mode;
 						task->surface_arrays = _mesh_arrays;
 						task->vertex_range_end = _vertex_range_end;
@@ -267,6 +268,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 		o.layer_id = layer.id;
 		// Will normally be full
 		o.edited_mask = layer.edited_mask;
+		o.request_id = request_id;
 		o.render_block_position = _render_grid_position;
 		o.transforms = std::move(layer.transforms);
 		{
