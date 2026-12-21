@@ -19,6 +19,7 @@
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_first_load_requeue.h"
 #include "voxel/test_lod_mesh_update_scheduling.h"
+#include "voxel/test_instancer_exclusion.h"
 #include "voxel/test_multimesh_instance_decode.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
@@ -237,6 +238,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_instance_generator_max_slope_noise_is_deterministic);
 	VOXEL_TEST(test_instance_generator_max_slope_noise_with_falloff);
 	VOXEL_TEST(test_instance_generator_max_slope_noise_properties_round_trip);
+	VOXEL_TEST(test_instancer_exclusion_membership);
+	VOXEL_TEST(test_instancer_exclusion_index_cells);
+	VOXEL_TEST(test_instancer_exclusion_filter_preserves_order);
+	VOXEL_TEST(test_instancer_exclusion_refresh_queue);
+	VOXEL_TEST(test_instancer_exclusion_stale_result_rejected);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
