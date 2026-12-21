@@ -15,6 +15,8 @@ I try to minimize breaking changes, but there are usually a few in each release 
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
     - `VoxelNode`: exposed `save_modified_blocks` rather than having them exclusively on its child classes (PR #909)
     - `VoxelTool`: improved determinism of some operations with `strength=1`, which would previously not always lead to the exact same result depending on previous values, due to floating point errors and internal voxel quantization (#916)
+    - `VoxelInstanceGenerator`: added `geometry_seeding_enabled`, making instances on unchanged geometry reproducible when a block is regenerated after an edit
+    - `VoxelInstancer`: added `query_instance_transforms()` to read back the world-space transforms of a layer's instances inside an area, on any renderer (including headless)
 
 - Fixes
     - `VoxelInstancer`: fixed `convert_to_nodes()` giving converted nodes an empty MultiMesh when `NODE_CONVERSION_DUPLICATE_MULTIMESHES` is set
