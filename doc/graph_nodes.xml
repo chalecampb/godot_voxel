@@ -277,6 +277,24 @@
 			Returns 2D noise at coordinates `(x, y)` using one of the [Noise] subclasses provided by Godot.
 		</description>
 	</node>
+	<node name="HashValueNoise2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="y" default_value="0"/>
+		<output name="value"/>
+		<output name="dx"/>
+		<output name="dy"/>
+		<description>
+			Returns value noise at `(x, y)` on an integer lattice whose values come from an integer hash. Lattice values are bit-identical on every processor and graphics device; interpolated results are floating point and may differ slightly between devices. Also outputs the partial derivatives `dx` and `dy` of `value`. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
+		</description>
+	</node>
+	<node name="Hash2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="y" default_value="0"/>
+		<output name="value"/>
+		<description>
+			Returns the integer lattice hash at `(x, y)` without interpolation: the input is quantised to a 1/16 grid and hashed, so non-integer inputs hash to the cell they fall in. Lattice values are bit-identical on every processor and graphics device. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
+		</description>
+	</node>
 	<node name="Noise3D" category="Noise">
 		<input name="x" default_value="0"/>
 		<input name="y" default_value="0"/>
