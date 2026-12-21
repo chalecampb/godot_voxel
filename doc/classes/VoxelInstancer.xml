@@ -48,6 +48,7 @@
 				- [code]regenerated_blocks[/code]: number of blocks whose instances were generated again after a change of volumes.
 				- [code]filtered_instances[/code]: number of instances that were not published, or were removed, because they were inside a volume.
 				- [code]volume_tests[/code]: number of instance-in-volume tests performed.
+				- [code]buffer_readbacks[/code]: number of times filtering published instances had to read a MultiMesh buffer back from the rendering server.
 			</description>
 		</method>
 		<method name="debug_get_instance_counts" qualifiers="const">

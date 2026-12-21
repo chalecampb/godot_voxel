@@ -460,11 +460,21 @@ private:
 		// True when exclusion volumes removed instances from what the block shows. If they were not kept, bringing them
 		// back requires generating the block again.
 		bool lacks_excluded_instances = false;
+		// MultiMesh items only: CPU copy of the transforms currently shown, so filtering does not read the GPU buffer
+		// back. Only valid when `has_shown` is true.
+		StdVector<Transform3f> shown_transforms;
+		bool has_shown = false;
 
 		// Must be used when the terrain or the instances change for a reason other than exclusion volumes
 		inline void drop_unfiltered_transforms() {
 			unfiltered_transforms = StdVector<Transform3f>();
 			has_unfiltered = false;
+		}
+
+		// Must be used when instances of the MultiMesh are modified in place
+		inline void drop_shown_transforms() {
+			shown_transforms = StdVector<Transform3f>();
+			has_shown = false;
 		}
 	};
 
@@ -552,6 +562,8 @@ private:
 		uint64_t regenerated_blocks = 0;
 		uint64_t filtered_instances = 0;
 		uint64_t volume_tests = 0;
+		// Times filtering had to read the instances of a MultiMesh back from the rendering server
+		uint64_t buffer_readbacks = 0;
 	};
 	ExclusionStats _exclusion_stats;
 
