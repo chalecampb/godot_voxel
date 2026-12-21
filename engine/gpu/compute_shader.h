@@ -27,6 +27,9 @@ struct ComputeShaderInternal {
 
 class ComputeShader;
 
+// Compiles GLSL compute source with the given device. Returns an invalid RID and logs an error on failure.
+RID load_compute_shader_from_glsl(RenderingDevice &rd, String source_text, String name);
+
 // See ComputeShaderResourceFactory
 struct ComputeShaderFactory {
 	ComputeShaderFactory() = delete;
