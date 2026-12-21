@@ -9,6 +9,7 @@
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/godot/core/string.h"
+#include "../../util/math/constants.h"
 #include "../../util/math/conv.h"
 #include "../../util/math/triangle.h"
 #include "../../util/math/vector4f.h"
@@ -949,6 +950,39 @@ struct AngularFalloffRange {
 		}
 		return false;
 	}
+
+	// Cosine above which the upper edge of the window cannot discard a candidate, whatever the offset applied to that
+	// edge by `should_discard_cosine_with_max_offset`, provided the offset is at most `max_offset_rad` in magnitude.
+	inline float get_max_edge_clear_cosine(const float max_offset_rad) const {
+		const float max0_rad = max1_rad - max_falloff_rad;
+		return math::cos(math::max(max0_rad - max_offset_rad, 0.f));
+	}
+
+	// Same as `should_discard_cosine`, with the upper edge of the window (maximum slope and its falloff band) moved by
+	// `offset_rad`. The falloff band keeps its width, and the edge never goes below the lower edge.
+	inline bool should_discard_cosine_with_max_offset(const float cosine, const float offset_rad, RandomPCG &rng) const {
+		const float shifted_max1_rad = math::clamp(max1_rad + offset_rad, min0_rad, math::PI<float>);
+		const float shifted_max0_rad = shifted_max1_rad - max_falloff_rad;
+		const float shifted_min0_cosine = math::cos(shifted_max1_rad);
+		const float shifted_min1_cosine = math::cos(shifted_max0_rad);
+
+		if (cosine < shifted_min0_cosine || cosine > max1_cosine) {
+			return true;
+		}
+		if (cosine < shifted_min1_cosine) {
+			const float angle = Math::acos(math::clamp(cosine, 0.f, 1.f));
+			const float d = (shifted_max1_rad - angle) / max_falloff_rad;
+			const float n = rng.randf();
+			return n > d * d;
+		}
+		if (cosine > max0_cosine) {
+			const float angle = Math::acos(math::clamp(cosine, 0.f, 1.f));
+			const float d = (angle - min0_rad) / min_falloff_rad;
+			const float n = rng.randf();
+			return n > d * d;
+		}
+		return false;
+	}
 };
 
 } // namespace
@@ -1147,10 +1181,14 @@ void VoxelInstanceGenerator::generate_transforms(
 	// get modified with relatively no harm, but the pointers can't)
 	Ref<pg::VoxelGraphFunction> noise_graph;
 	Ref<Noise> noise;
+	Ref<Noise> max_slope_noise;
+	float max_slope_noise_degrees;
 	{
 		ShortLockScope slock(_ptr_settings_lock);
 		noise = _noise;
 		noise_graph = _noise_graph;
+		max_slope_noise = _max_slope_noise;
+		max_slope_noise_degrees = _max_slope_noise_degrees;
 	}
 
 	StdVector<float> &noise_cache = g_noise_cache;
@@ -1282,6 +1320,12 @@ void VoxelInstanceGenerator::generate_transforms(
 			_min_slope_degrees, _max_slope_degrees, _min_slope_falloff_degrees, _max_slope_falloff_degrees
 	);
 
+	const bool max_slope_noise_active = slope_filter_active && max_slope_noise.is_valid() && max_slope_noise_degrees > 0.f;
+	const float max_slope_noise_rad = math::deg_to_rad(max_slope_noise_degrees);
+	// Candidates flatter than this are not affected by the noise, so it is not sampled for them
+	const float max_slope_noise_clear_cosine =
+			max_slope_noise_active ? slope_filter.get_max_edge_clear_cosine(max_slope_noise_rad) : 0.f;
+
 	const bool height_filter_active =
 			_min_height != std::numeric_limits<float>::min() || _max_height != std::numeric_limits<float>::max();
 	const LinearFalloffRange height_filter(_min_height, _max_height, _min_height_falloff, _max_height_falloff);
@@ -1343,7 +1387,20 @@ void VoxelInstanceGenerator::generate_transforms(
 				ny = math::dot(surface_normal, global_up);
 			}
 
-			if (slope_filter.should_discard_cosine(ny, pcg1)) {
+			if (max_slope_noise_active && ny < max_slope_noise_clear_cosine) {
+				// The upper edge of the slope window is moved by coherent noise sampled at the world position of the
+				// candidate, the same position convention as the other noise of this generator
+				const Vector3 pos = to_vec3(t.origin) + mesh_block_origin_d;
+				const float n = math::clamp(
+						_noise_dimension == DIMENSION_2D ? float(max_slope_noise->get_noise_2d(pos.x, pos.z))
+														 : float(max_slope_noise->get_noise_3d(pos.x, pos.y, pos.z)),
+						-1.f,
+						1.f
+				);
+				if (slope_filter.should_discard_cosine_with_max_offset(ny, max_slope_noise_rad * n, pcg1)) {
+					continue;
+				}
+			} else if (slope_filter.should_discard_cosine(ny, pcg1)) {
 				continue;
 			}
 		}
@@ -1612,6 +1669,54 @@ void VoxelInstanceGenerator::set_max_slope_falloff_degrees(float p_degrees) {
 
 float VoxelInstanceGenerator::get_max_slope_falloff_degrees() const {
 	return _max_slope_falloff_degrees;
+}
+
+void VoxelInstanceGenerator::set_max_slope_noise(Ref<Noise> noise) {
+	{
+		ShortLockScope slock(_ptr_settings_lock);
+
+		if (_max_slope_noise == noise) {
+			return;
+		}
+		if (_max_slope_noise.is_valid()) {
+			_max_slope_noise->disconnect(
+					VoxelStringNames::get_singleton().changed,
+					callable_mp(this, &VoxelInstanceGenerator::_on_noise_changed)
+			);
+		}
+		_max_slope_noise = noise;
+		if (_max_slope_noise.is_valid()) {
+			_max_slope_noise->connect(
+					VoxelStringNames::get_singleton().changed,
+					callable_mp(this, &VoxelInstanceGenerator::_on_noise_changed)
+			);
+		}
+	}
+	// Emit signal outside of the locked region to avoid eventual deadlocks if handlers want to access the property
+	emit_changed();
+	notify_property_list_changed();
+}
+
+Ref<Noise> VoxelInstanceGenerator::get_max_slope_noise() const {
+	ShortLockScope slock(_ptr_settings_lock);
+	return _max_slope_noise;
+}
+
+void VoxelInstanceGenerator::set_max_slope_noise_degrees(float p_degrees) {
+	const float degrees = math::clamp(p_degrees, 0.f, 90.f);
+	{
+		ShortLockScope slock(_ptr_settings_lock);
+		if (degrees == _max_slope_noise_degrees) {
+			return;
+		}
+		_max_slope_noise_degrees = degrees;
+	}
+	emit_changed();
+}
+
+float VoxelInstanceGenerator::get_max_slope_noise_degrees() const {
+	ShortLockScope slock(_ptr_settings_lock);
+	return _max_slope_noise_degrees;
 }
 
 void VoxelInstanceGenerator::set_min_height(float h) {
@@ -1985,9 +2090,19 @@ void VoxelInstanceGenerator::_validate_property(PropertyInfo &p_property) const 
 		return;
 	}
 
+	if (p_property.name == sn.max_slope_noise_degrees) {
+		if (_max_slope_noise.is_null()) {
+			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		}
+		return;
+	}
+
 	if (_noise.is_null() && _noise_graph.is_null()) {
 		if (p_property.name == sn.noise_dimension) {
-			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+			// The dimension also applies to `max_slope_noise`
+			if (_max_slope_noise.is_null()) {
+				p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+			}
 			return;
 		}
 
@@ -2041,6 +2156,12 @@ void VoxelInstanceGenerator::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_max_slope_falloff_degrees", "degrees"), &Self::set_max_slope_falloff_degrees);
 	ClassDB::bind_method(D_METHOD("get_max_slope_falloff_degrees"), &Self::get_max_slope_falloff_degrees);
+
+	ClassDB::bind_method(D_METHOD("set_max_slope_noise", "noise"), &Self::set_max_slope_noise);
+	ClassDB::bind_method(D_METHOD("get_max_slope_noise"), &Self::get_max_slope_noise);
+
+	ClassDB::bind_method(D_METHOD("set_max_slope_noise_degrees", "degrees"), &Self::set_max_slope_noise_degrees);
+	ClassDB::bind_method(D_METHOD("get_max_slope_noise_degrees"), &Self::get_max_slope_noise_degrees);
 
 	ClassDB::bind_method(D_METHOD("set_min_height", "height"), &Self::set_min_height);
 	ClassDB::bind_method(D_METHOD("get_min_height"), &Self::get_min_height);
@@ -2197,6 +2318,16 @@ void VoxelInstanceGenerator::_bind_methods() {
 			PropertyInfo(Variant::FLOAT, "max_slope_falloff_degrees", PROPERTY_HINT_RANGE, "0.0, 180.0, 0.1"),
 			"set_max_slope_falloff_degrees",
 			"get_max_slope_falloff_degrees"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::OBJECT, "max_slope_noise", PROPERTY_HINT_RESOURCE_TYPE, Noise::get_class_static()),
+			"set_max_slope_noise",
+			"get_max_slope_noise"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::FLOAT, "max_slope_noise_degrees", PROPERTY_HINT_RANGE, "0.0, 90.0, 0.1"),
+			"set_max_slope_noise_degrees",
+			"get_max_slope_noise_degrees"
 	);
 
 	ADD_GROUP("Height filtering", "");
