@@ -16,6 +16,7 @@
 
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_collision_block_publication.h"
+#include "voxel/test_cached_2d.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_cell_noise_nodes.h"
 #include "voxel/test_plane_envelope_node.h"
@@ -149,6 +150,29 @@ VOXEL_TEST(test_plane_envelope_shader);
 	VOXEL_TEST(test_hash_2d_node_matches_reference);
 	VOXEL_TEST(test_hash_2d_node_range);
 	VOXEL_TEST(test_hash_2d_node_shader_generation);
+	VOXEL_TEST(test_cached_2d_field_exact_at_lattice_points);
+	VOXEL_TEST(test_cached_2d_field_bilinear_between_nodes);
+	VOXEL_TEST(test_cached_2d_field_batch_order_independent);
+	VOXEL_TEST(test_cached_2d_field_reuses_nodes);
+	VOXEL_TEST(test_cached_2d_field_eviction_bounded_and_correct);
+	VOXEL_TEST(test_cached_2d_field_threads);
+	VOXEL_TEST(test_cached_2d_field_node_range);
+	VOXEL_TEST(test_cached_2d_field_node_range_rejects_non_finite_nodes);
+	VOXEL_TEST(test_cached_2d_field_non_finite_inputs);
+	VOXEL_TEST(test_cached_2d_node_exact_at_lattice_points);
+	VOXEL_TEST(test_cached_2d_node_interpolates_between_nodes);
+	VOXEL_TEST(test_cached_2d_node_rejects_invalid_setup);
+	VOXEL_TEST(test_cached_2d_node_reports_inner_compile_error);
+	VOXEL_TEST(test_cached_2d_node_recompile_applies_function_edit);
+	VOXEL_TEST(test_cached_2d_node_rejects_cycles);
+	VOXEL_TEST(test_cached_2d_node_save_load);
+	VOXEL_TEST(test_cached_2d_node_range_is_sound);
+	VOXEL_TEST(test_cached_2d_node_multiple_and_constant);
+	VOXEL_TEST(test_cached_2d_node_block_order_independent);
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_cached_2d_node_shader_equals_function_expansion);
+	VOXEL_TEST(test_cached_2d_node_shader_inside_function);
+#endif
 	VOXEL_TEST(test_voxel_graph_clamp_simplification);
 	VOXEL_TEST(test_voxel_graph_generator_expressions);
 	VOXEL_TEST(test_voxel_graph_generator_expressions_2);
