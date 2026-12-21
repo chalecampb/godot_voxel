@@ -139,6 +139,16 @@ Ref<RDShaderSPIRV> compile_compute_shader_spirv_from_glsl(RenderingDevice &rd, S
 	return shader_spirv;
 }
 
+RID load_compute_shader_from_glsl(RenderingDevice &rd, String source_text, String name, bool shader_cache_enabled);
+
+// Three-argument form used by the debug sampler. The shader cache setting comes from the project settings.
+RID load_compute_shader_from_glsl(RenderingDevice &rd, String source_text, String name) {
+	ProjectSettings *project_settings = ProjectSettings::get_singleton();
+	ZN_ASSERT_RETURN_V_MSG(project_settings != nullptr, RID(), "ProjectSettings singleton is not available");
+	const bool shader_cache_enabled = project_settings->get("voxel/shaders/shader_cache/enabled");
+	return load_compute_shader_from_glsl(rd, source_text, name, shader_cache_enabled);
+}
+
 RID load_compute_shader_from_glsl(RenderingDevice &rd, String source_text, String name, bool shader_cache_enabled) {
 	ZN_PRINT_VERBOSE(format("Creating VoxelRD compute shader {}", name));
 	// For debugging
