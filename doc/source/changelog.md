@@ -13,6 +13,7 @@ I try to minimize breaking changes, but there are usually a few in each release 
 - Improvements
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
     - `VoxelInstanceGenerator`: added `geometry_seeding_enabled`, making instances on unchanged geometry reproducible when a block is regenerated after an edit
+    - `VoxelNode`: exposed `save_modified_blocks` rather than having them exclusively on its child classes (PR #909)
 
 - Fixes
     - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
@@ -21,6 +22,8 @@ I try to minimize breaking changes, but there are usually a few in each release 
     - `VoxelGeneratorGraph`: fixed `use_xz_caching` never skipping any operation (inputs other than X and Z dragged the whole graph into the outer group), and constant fills of skipped operations being applied to the wrong ones once it does
     - `VoxelGeneratorImage`: removed error spam when assigning a new instance to a terrain in the editor before an image was set
     - `VoxelGeneratorImage`: fixed crash after assigning an image of size (0,0)
+    - `VoxelLodTerrain`: fixed crash with detail normalmaps without octahedral encoding, when using the CPU backend or when using GPU and going near edited terrain (PR #913)
+    - `VoxelLodTerrain`: fixed crash `"mesh_block_it != lod.mesh_map_state.map.end()" is false` that could occur in some cases with Clipbox streaming system (#914)
     - `VoxelMeshSDF`: fixed different result between `bake` and `bake_async` when not using floodfill mode (#898)
 
 
@@ -43,12 +46,14 @@ I try to minimize breaking changes, but there are usually a few in each release 
     - `VoxelGeneratorGraph`: fixed FastNoiseLite cellular noise range wasn't properly estimated when a fractal was used, leading to disappearing chunks at close range
     - `VoxelInstanceLibraryMultimeshItem`: fixed mesh LOD distances did not scale properly with `lod_index` when using `VoxelLodTerrain` with the `Octree` streaming system
     - `VoxelLodTerrain`: added option to set each LOD distances manually (#379)
+    - `VoxelLodTerrain`: when using the Octree streaming system, adding a `VoxelViewer` some time after the terrain began processing should not result in stuck LODs. Instead, terrain won't load until there is a viewer (multi-viewer is still not supported in this mode) #917
     - `VoxelStreamSQLite`: fixed some hangs and failures when using functions of the stream on the main thread while the terrain's threaded tasks are still using it (#881)
     - `VoxelTool`: fixed `do_path` was sometimes generating `is_valid_block_position` errors
     - `VoxelToolBuffer`: `paste_masked_writable_list` is now implemented
 
 - Breaking changes
     - `VoxelTerrain` and `VoxelLodTerrain`: removed `run_stream_in_editor`. Streams and generators will always run in editor, unless they use a script that is not in tool mode.
+    - `VoxelLodTerrain`: no longer defaults to loading terrain around the origin when there are no `VoxelViewer` in the scene. Instead, nothing will load until there is a viewer.
 
 
 1.6 - 04/02/2026 - tag `v1.6`
