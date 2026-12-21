@@ -441,21 +441,29 @@
 		</constant>
 		<constant name="NODE_SPOTS_3D" value="56" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_HASH_VALUE_NOISE_2D" value="57" enum="NodeTypeID">
+		<constant name="NODE_SCRIPT_GRAPH" value="57" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_HASH_2D" value="58" enum="NodeTypeID">
+		<constant name="NODE_SCRIPT_GRAPH_TEXTURE_2D" value="58" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_SLOPE_CELL_NOISE_2D" value="59" enum="NodeTypeID">
+		<constant name="NODE_HASH_VALUE_NOISE_2D" value="59" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_HASH_CELLULAR_2D" value="60" enum="NodeTypeID">
+		<constant name="NODE_HASH_2D" value="60" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_PLANE_ENVELOPE_2D" value="61" enum="NodeTypeID">
+		<constant name="NODE_CACHED_2D" value="61" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_TYPE_COUNT" value="64" enum="NodeTypeID">
+		<constant name="NODE_SLOPE_CELL_NOISE_2D" value="62" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_FAST_NOISE_2_2D" value="62" enum="NodeTypeID">
+		<constant name="NODE_HASH_CELLULAR_2D" value="63" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_FAST_NOISE_2_3D" value="63" enum="NodeTypeID">
+		<constant name="NODE_PLANE_ENVELOPE_2D" value="64" enum="NodeTypeID">
+		</constant>
+		<constant name="NODE_TYPE_COUNT" value="68" enum="NodeTypeID">
+		</constant>
+		<constant name="NODE_FAST_NOISE_2_2D" value="65" enum="NodeTypeID">
+		</constant>
+		<constant name="NODE_FAST_NOISE_2_3D" value="66" enum="NodeTypeID">
+		</constant>
+		<constant name="NODE_ERODED_TERRAIN_HEIGHT" value="67" enum="NodeTypeID">
 		</constant>
 	</constants>
 </class>

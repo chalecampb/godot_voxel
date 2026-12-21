@@ -8,10 +8,11 @@ struct Node {
     const char *description;
 };
 
-static const unsigned int COUNT = 64;
+static const unsigned int COUNT = 67;
 static const Node g_data[COUNT] = {
     {"Abs", "Math", "If [code]x[/code] is negative, returns [code]x[/code] as a positive number. Otherwise, returns [code]x[/code]."},
     {"Add", "Ops", "Returns the sum of [code]a[/code] and [code]b[/code]"},
+    {"Cached2D", "Generate", "Evaluates a 2D [url=VoxelGraphFunction]VoxelGraphFunction[/url] with inputs [code]InputX[/code] and [code]InputZ[/code] and one output, through a cache of its values on a lattice of nodes spaced by [code]spacing[/code]. Positions between nodes are interpolated bilinearly. Nodes are computed when first needed and kept in a bounded least-recently-used cache of [code]max_tiles[/code] tiles of 8x8 nodes. Use it when the same 2D function is sampled many times, such as heightmaps reused across a column of blocks. The function may only use [code]InputX[/code] and [code]InputZ[/code], and cannot contain another Cached2D node. In shaders, the function is inlined and evaluated exactly at every position, so shader results can differ slightly from the interpolated CPU values."},
     {"Clamp", "Math", "If [code]x[/code] is lower than [code]min[/code], returns [code]min[/code]. If [code]x[/code] is higher than [code]max[/code], returns [code]max[/code]. Otherwise, returns [code]x[/code]."},
     {"ClampC", "Math", "If [code]x[/code] is lower than [code]min[/code], returns [code]min[/code]. If [code]x[/code] is higher than [code]max[/code], returns [code]max[/code]. Otherwise, returns [code]x[/code].\nThis node is an alternative to [code]Clamp[/code], used internally as an optimization if [code]min[/code] and [code]max[/code] are constant."},
     {"Comment", "Misc", "A rectangular area with a description, to help organizing a graph."},
@@ -67,7 +68,7 @@ static const Node g_data[COUNT] = {
     {"SdfTorus", "SDF", "Returns the signed distance field of a torus centered at the origin, facing the Y axis, at coordinates [code](x, y, z)[/code]. The radius of the ring is [code]radius1[/code], and its thickness is [code]radius2[/code]."},
     {"Select", "Math", "If [code]t[/code] is lower than [code]threshold[/code], returns [code]a[/code]. Otherwise, returns [code]b[/code]. "},
     {"ScriptGraphNode", "Functions", "Runs a custom [url=VoxelGraphScriptNode]VoxelGraphScriptNode[/url] resource backed by a script contract. Inputs, outputs, and parameters are defined by the assigned script."},
-    {"ScriptGraphTexture2D", "Generate", "Runs a custom VoxelGraphScriptNode resource as a bounded 2D procedural texture field. It requires float inputs x and z and a get_output_bounds() method returning finite Vector2 bounds for every output."},
+    {"ScriptGraphTexture2D", "Generate", "Runs a VoxelGraphScriptNode as a bounded procedural 2D field. Requires float inputs x and z and get_output_bounds() returning finite Vector2 bounds for every output."},
     {"Sin", "Math", "Returns the result of [code]sin(x)[/code]"},
     {"Smoothstep", "Math", "Returns the result of smoothly interpolating the value of [code]x[/code] between [code]0[/code] and [code]1[/code], based on the where [code]x[/code] lies with respect to the edges [code]egde0[/code] and [code]edge1[/code]. The return value is [code]0[/code] if [code]x <= edge0[/code], and [code]1[/code] if [code]x >= edge1[/code]. If [code]x[/code] lies between [code]edge0[/code] and [code]edge1[/code], the returned value follows an S-shaped curve that maps [code]x[/code] between [code]0[/code] and [code]1[/code]. This S-shaped curve is the cubic Hermite interpolator, given by [code]f(y) = 3*y^2 - 2*y^3[/code] where [code]y = (x-edge0) / (edge1-edge0)[/code]."},
     {"Spots2D", "Noise", "Cellular noise optimized for \"ore patch\" generation: divides space into a 2D grid where each cell contains a circular \"spot\". Returns 1 when the position is inside the spot, 0 otherwise. [code]jitter[/code] more or less randomizes the position of the spot inside each cell. Limitation: high jitter can make spots clip with cell borders. This is intentional. If you need more generic cellular noise, use another node."},
