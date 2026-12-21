@@ -58,6 +58,12 @@
 		<member name="min_height" type="float" setter="set_min_height" getter="get_min_height" default="1.1754944e-38">
 			Instances will not be created below this height. This also depends on the chosen [member VoxelInstancer.up_mode].
 		</member>
+		<member name="min_height_noise" type="Noise" setter="set_min_height_noise" getter="get_min_height_noise">
+			Optional noise that moves [member min_height] (and its falloff band) per instance, so that the lower height limit follows coherent patterns instead of a contour. The noise is sampled at the world position of each candidate, using [member noise_dimension], and its value is clamped to [-1, 1]. A positive value raises the limit, a negative one lowers it, by up to [member min_height_noise_distance]. Has no effect while [member min_height_noise_distance] is 0 or [member min_height] is at its default.
+		</member>
+		<member name="min_height_noise_distance" type="float" setter="set_min_height_noise_distance" getter="get_min_height_noise_distance" default="0.0">
+			Maximum distance by which [member min_height_noise] moves [member min_height], in the same units. Instances can therefore appear down to [code]min_height - min_height_noise_distance[/code]. At 0 (default) the limit is not modified and generation is identical to when no noise is assigned. [member max_height] is never modified.
+		</member>
 		<member name="min_height_falloff" type="float" setter="set_min_height_falloff" getter="get_min_height_falloff" default="0.0">
 			Distance over which density will fade, when above [member min_height].
 		</member>
