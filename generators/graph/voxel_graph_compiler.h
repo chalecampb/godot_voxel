@@ -26,8 +26,17 @@ struct GraphRemappingInfo {
 	StdVector<ExpandedNodeRemap> expanded_to_user_node_ids;
 };
 
+// Expanded `function` must have exactly these inputs, in this order, and one output.
+inline bool has_cached_2d_signature(const VoxelGraphFunction &func) {
+	Span<const VoxelGraphFunction::Port> input_defs = func.get_input_definitions();
+	Span<const VoxelGraphFunction::Port> output_defs = func.get_output_definitions();
+	return input_defs.size() == 2 && input_defs[0].type == VoxelGraphFunction::NODE_INPUT_X &&
+			input_defs[1].type == VoxelGraphFunction::NODE_INPUT_Z && output_defs.size() == 1;
+}
+
 // Pre-processes the graph and applies some optimizations before doing the main compilation pass.
 // This can involve some nodes getting removed or replaced with new ones.
+// If `expand_cached_2d` is true, Cached2D nodes are inlined as exact copies of their function (used for shaders).
 CompilationResult expand_graph(
 		const ProgramGraph &graph,
 		ProgramGraph &expanded_graph,
@@ -35,7 +44,8 @@ CompilationResult expand_graph(
 		StdVector<uint32_t> *input_node_ids,
 		const NodeTypeDB &type_db,
 		GraphRemappingInfo *remap_info,
-		const bool debug
+		const bool debug,
+		const bool expand_cached_2d = false
 );
 
 // Functions usable by node implementations during the compilation stage

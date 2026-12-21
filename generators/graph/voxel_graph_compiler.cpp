@@ -10,6 +10,7 @@
 #include "node_type_db.h"
 #include "voxel_graph_function.h"
 
+#include <cmath>
 #include <limits>
 
 namespace zylann::voxel::pg {
@@ -810,16 +811,84 @@ void get_input_node_ids(
 	});
 }
 
+// Nodes replaced by their function contents during expansion. Cached2D only when `expand_cached_2d` is set.
+inline bool is_function_expansion_node(const uint32_t type_id, const bool expand_cached_2d) {
+	return type_id == VoxelGraphFunction::NODE_FUNCTION ||
+			(expand_cached_2d && type_id == VoxelGraphFunction::NODE_CACHED_2D);
+}
+
+CompilationResult make_cached_2d_error(String message, const uint32_t node_id) {
+	CompilationResult result;
+	result.success = false;
+	result.node_id = node_id;
+	result.message = message;
+	return result;
+}
+
+// Applies the same checks as the Cached2D compile function, for paths that inline the node instead of compiling it.
+CompilationResult validate_cached_2d_node(const ProgramGraph::Node &node, const NodeTypeDB &type_db) {
+	ZN_ASSERT(node.params.size() >= 3);
+	const Ref<VoxelGraphFunction> func = node.params[0];
+	const float spacing = node.params[1].operator float();
+	const int64_t max_tiles = node.params[2].operator int64_t();
+
+	if (func.is_null()) {
+		return make_cached_2d_error("Cached2D: function is null", node.id);
+	}
+	if (!std::isfinite(spacing) || !(spacing > 0.f)) {
+		return make_cached_2d_error("Cached2D: spacing must be a finite number above 0", node.id);
+	}
+	if (max_tiles < 16) {
+		return make_cached_2d_error("Cached2D: max_tiles must be at least 16", node.id);
+	}
+	if (!has_cached_2d_signature(**func)) {
+		return make_cached_2d_error("Cached2D: the function must have inputs [InputX, InputZ] and exactly one output", node.id);
+	}
+
+	ProgramGraph expanded;
+	const CompilationResult expand_result =
+			expand_graph(func->get_graph(), expanded, func->get_input_definitions(), nullptr, type_db, nullptr, false);
+	if (!expand_result.success) {
+		return make_cached_2d_error(
+				String("Cached2D subgraph: {0} (inner node {1})").format(varray(expand_result.message, expand_result.node_id)),
+				node.id
+		);
+	}
+
+	if (expanded.find_node([](const ProgramGraph::Node &inner) {
+			return inner.type_id == VoxelGraphFunction::NODE_CACHED_2D;
+		}) != ProgramGraph::NULL_ID) {
+		return make_cached_2d_error("Cached2D: nested Cached2D is not supported", node.id);
+	}
+	if (expanded.find_node([&type_db](const ProgramGraph::Node &inner) {
+			if (type_db.get_type(inner.type_id).category != CATEGORY_INPUT) {
+				return false;
+			}
+			return inner.type_id != VoxelGraphFunction::NODE_INPUT_X && inner.type_id != VoxelGraphFunction::NODE_INPUT_Z;
+		}) != ProgramGraph::NULL_ID) {
+		return make_cached_2d_error("Cached2D: only InputX and InputZ may be used inside the function", node.id);
+	}
+
+	return CompilationResult::make_success();
+}
+
 // Replaces a function node with its contents in place, with equivalent connections to its surroundings.
 CompilationResult expand_function(
 		ProgramGraph &graph,
 		uint32_t node_id,
 		const NodeTypeDB &type_db,
-		GraphRemappingInfo *remap_info
+		GraphRemappingInfo *remap_info,
+		const bool expand_cached_2d
 ) {
 	ZN_PROFILE_SCOPE();
 	const ProgramGraph::Node &fnode = graph.get_node(node_id);
-	ZN_ASSERT(fnode.type_id == VoxelGraphFunction::NODE_FUNCTION);
+	ZN_ASSERT(is_function_expansion_node(fnode.type_id, expand_cached_2d));
+	if (fnode.type_id == VoxelGraphFunction::NODE_CACHED_2D) {
+		const CompilationResult valid = validate_cached_2d_node(fnode, type_db);
+		if (!valid.success) {
+			return valid;
+		}
+	}
 	ZN_ASSERT(fnode.params.size() >= 1);
 	Ref<VoxelGraphFunction> function = fnode.params[0];
 
@@ -850,7 +919,9 @@ CompilationResult expand_function(
 
 	// Copy nodes. I/O nodes are replaced with relays temporarily, they will be simplified out in a later pass.
 	fgraph.for_each_node_const(
-			[&graph, &type_db, &fn_to_expanded_node_ids, &nested_func_node_ids](const ProgramGraph::Node &src_node) {
+			[&graph, &type_db, &fn_to_expanded_node_ids, &nested_func_node_ids, expand_cached_2d](
+				const ProgramGraph::Node &src_node
+		) {
 				const NodeType &node_type = type_db.get_type(src_node.type_id);
 
 				// All nodes will have an unpacked equivalent
@@ -865,7 +936,7 @@ CompilationResult expand_function(
 
 				fn_to_expanded_node_ids[src_node.id] = expanded_node->id;
 
-				if (expanded_node->type_id == VoxelGraphFunction::NODE_FUNCTION) {
+				if (is_function_expansion_node(expanded_node->type_id, expand_cached_2d)) {
 					nested_func_node_ids.push_back(expanded_node->id);
 				}
 			}
@@ -1040,7 +1111,7 @@ CompilationResult expand_function(
 
 	// Expand nested functions
 	for (const uint32_t nested_node_id : nested_func_node_ids) {
-		expand_function(graph, nested_node_id, type_db, remap_info);
+		expand_function(graph, nested_node_id, type_db, remap_info, expand_cached_2d);
 	}
 
 	CompilationResult result;
@@ -1048,17 +1119,22 @@ CompilationResult expand_function(
 	return result;
 }
 
-CompilationResult expand_functions(ProgramGraph &graph, const NodeTypeDB &type_db, GraphRemappingInfo *remap_info) {
+CompilationResult expand_functions(
+		ProgramGraph &graph,
+		const NodeTypeDB &type_db,
+		GraphRemappingInfo *remap_info,
+		const bool expand_cached_2d
+) {
 	StdVector<uint32_t> func_node_ids;
 
-	graph.for_each_node_const([&func_node_ids](const ProgramGraph::Node &node) {
-		if (node.type_id == VoxelGraphFunction::NODE_FUNCTION) {
+	graph.for_each_node_const([&func_node_ids, expand_cached_2d](const ProgramGraph::Node &node) {
+		if (is_function_expansion_node(node.type_id, expand_cached_2d)) {
 			func_node_ids.push_back(node.id);
 		}
 	});
 
 	for (const uint32_t node_id : func_node_ids) {
-		const CompilationResult result = expand_function(graph, node_id, type_db, remap_info);
+		const CompilationResult result = expand_function(graph, node_id, type_db, remap_info, expand_cached_2d);
 		if (!result.success) {
 			return result;
 		}
@@ -1385,7 +1461,8 @@ CompilationResult expand_graph(
 		StdVector<uint32_t> *input_node_ids,
 		const NodeTypeDB &type_db,
 		GraphRemappingInfo *remap_info,
-		const bool enable_constant_reduction
+		const bool enable_constant_reduction,
+		const bool expand_cached_2d
 ) {
 	ZN_PROFILE_SCOPE();
 	// First make a copy of the graph which we'll modify
@@ -1393,7 +1470,7 @@ CompilationResult expand_graph(
 
 	apply_auto_connects(expanded_graph, input_defs, type_db);
 
-	CompilationResult func_expand_result = expand_functions(expanded_graph, type_db, remap_info);
+	CompilationResult func_expand_result = expand_functions(expanded_graph, type_db, remap_info, expand_cached_2d);
 	if (!func_expand_result.success) {
 		return func_expand_result;
 	}
