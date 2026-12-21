@@ -314,6 +314,8 @@ void filter_instances_by_voxel_materials(
 		// In vertex emission mode, index in the mesh vertex array.
 		// In other modes, index of the first triangle index in the mesh's index array.
 		StdVector<uint32_t> &instance_indices,
+		// Optional, per-instance seeds (geometry seeding)
+		StdVector<uint64_t> *instance_seeds,
 
 		Span<const int32_t> mesh_indices,
 		Span<const TexAttrib> mesh_tex_attrib_array,
@@ -338,6 +340,9 @@ void filter_instances_by_voxel_materials(
 					unordered_remove(instance_positions, instance_index);
 					unordered_remove(instance_normals, instance_index);
 					unordered_remove(instance_indices, instance_index);
+					if (instance_seeds != nullptr) {
+						unordered_remove(*instance_seeds, instance_index);
+					}
 				}
 			}
 		} break;
@@ -370,6 +375,9 @@ void filter_instances_by_voxel_materials(
 					unordered_remove(instance_positions, instance_index);
 					unordered_remove(instance_normals, instance_index);
 					unordered_remove(instance_indices, instance_index);
+					if (instance_seeds != nullptr) {
+						unordered_remove(*instance_seeds, instance_index);
+					}
 
 					unordered_remove(instance_barycentrics, instance_index * 3 + 2);
 					unordered_remove(instance_barycentrics, instance_index * 3 + 1);
@@ -662,6 +670,270 @@ void generate_one_random_point_per_triangle(
 	}
 }
 
+// Geometry-seeded generation.
+// Random values are derived from the quantized world-space positions of the mesh vertices an instance comes from,
+// rather than from a sequential generator, so that unchanged geometry reproduces the same instances.
+
+constexpr uint64_t SEED_SALT_INSTANCE = 0x1b873593cc9e2d51ull;
+constexpr uint64_t SEED_SALT_NOISE = 0x85ebca6bc2b2ae35ull;
+constexpr uint64_t SEED_SALT_VERTEX = 0xa0761d6478bd642full;
+// Positions are quantized to 1/1024 of a unit
+constexpr double SEED_QUANTIZATION = 1024.0;
+
+inline uint64_t splitmix64(uint64_t x) {
+	x += 0x9e3779b97f4a7c15ull;
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+	return x ^ (x >> 31);
+}
+
+// Order-dependent mix of two values
+inline uint64_t mix64(const uint64_t a, const uint64_t b) {
+	return splitmix64(splitmix64(a) + b);
+}
+
+inline int64_t quantize_position(const double block_origin, const double v) {
+	// Block origin and position are quantized separately so the key is exact for integer block sizes
+	return int64_t(Math::round(block_origin * SEED_QUANTIZATION)) + int64_t(Math::round(v * SEED_QUANTIZATION));
+}
+
+inline uint64_t get_vertex_key(const Vector3 &p, const Vector3i grid_position, const float block_size) {
+	const double bs = block_size;
+	const int64_t qx = quantize_position(double(grid_position.x) * bs, double(p.x));
+	const int64_t qy = quantize_position(double(grid_position.y) * bs, double(p.y));
+	const int64_t qz = quantize_position(double(grid_position.z) * bs, double(p.z));
+	return mix64(mix64(mix64(SEED_SALT_VERTEX, uint64_t(qx)), uint64_t(qy)), uint64_t(qz));
+}
+
+// A triangle with its corners in canonical order (sorted by vertex key), so results don't depend on the order in which
+// the mesh lists the corners, nor on where the triangle is in the index buffer.
+struct CanonicalTriangle {
+	// Index into the vertex array, for each sorted corner
+	int vertex[3];
+	// Original corner (0..2) of each sorted corner
+	uint32_t corner[3];
+	uint64_t seed;
+};
+
+CanonicalTriangle get_canonical_triangle(
+		Span<const Vector3> mesh_vertices,
+		Span<const int32_t> mesh_indices,
+		const uint32_t ii,
+		const Vector3i grid_position,
+		const float block_size,
+		const int layer_id
+) {
+	uint64_t keys[3];
+	int vertex[3];
+	uint32_t corner[3] = { 0, 1, 2 };
+	for (uint32_t i = 0; i < 3; ++i) {
+		vertex[i] = mesh_indices[ii + i];
+		keys[i] = get_vertex_key(mesh_vertices[vertex[i]], grid_position, block_size);
+	}
+	// Sorting network for 3 elements. Ties keep the original order.
+	auto swap_if_greater = [&](const int i, const int j) {
+		if (keys[i] > keys[j]) {
+			std::swap(keys[i], keys[j]);
+			std::swap(vertex[i], vertex[j]);
+			std::swap(corner[i], corner[j]);
+		}
+	};
+	swap_if_greater(0, 1);
+	swap_if_greater(1, 2);
+	swap_if_greater(0, 1);
+
+	CanonicalTriangle tri;
+	for (int i = 0; i < 3; ++i) {
+		tri.vertex[i] = vertex[i];
+		tri.corner[i] = corner[i];
+	}
+	tri.seed = mix64(mix64(mix64(keys[0], keys[1]), keys[2]), uint64_t(int64_t(layer_id)));
+	return tri;
+}
+
+void generate_seeded_points_from_vertices(
+		Span<const Vector3> mesh_vertices,
+		Span<const Vector3> mesh_normals,
+		const float input_density,
+		const float block_size,
+		const Vector3i grid_position,
+		const int layer_id,
+		StdVector<Vector3f> &out_positions,
+		StdVector<Vector3f> &out_normals,
+		StdVector<uint32_t> *out_indices,
+		StdVector<uint64_t> &out_seeds
+) {
+	const float density = math::clamp(input_density, 0.f, 1.f);
+	const uint32_t density_u32 = math::min(uint64_t(double(0xffffffff) * density), uint64_t(0xffffffff));
+	const int size = mesh_vertices.size();
+	const float margin = block_size - block_size * 0.01f;
+	for (int i = 0; i < size; ++i) {
+		const uint64_t vertex_seed =
+				mix64(get_vertex_key(mesh_vertices[i], grid_position, block_size), uint64_t(int64_t(layer_id)));
+		RandomPCG rng;
+		rng.seed(vertex_seed);
+		if (rng.rand() >= density_u32) {
+			continue;
+		}
+		// Ignore vertices located on the positive faces of the block. They are usually shared with the
+		// neighbor block, which causes a density bias and overlapping instances
+		const Vector3f pos = to_vec3f(mesh_vertices[i]);
+		if (pos.x > margin || pos.y > margin || pos.z > margin) {
+			continue;
+		}
+		out_positions.push_back(pos);
+		out_normals.push_back(to_vec3f(mesh_normals[i]));
+		out_seeds.push_back(mix64(vertex_seed, SEED_SALT_INSTANCE));
+		if (out_indices != nullptr) {
+			out_indices->push_back(i);
+		}
+	}
+}
+
+// Emits `floor(area * density)` instances per triangle, plus one with a probability equal to the remainder.
+void generate_seeded_points_from_triangles(
+		Span<const Vector3> mesh_vertices,
+		Span<const Vector3> mesh_normals,
+		Span<const int32_t> mesh_indices,
+		const float density,
+		const float triangle_area_threshold,
+		const float block_size,
+		const Vector3i grid_position,
+		const int layer_id,
+		StdVector<Vector3f> &out_positions,
+		StdVector<Vector3f> &out_normals,
+		StdVector<uint32_t> *out_indices,
+		StdVector<float> *out_barycentrics,
+		StdVector<uint64_t> &out_seeds
+) {
+	const int triangle_count = mesh_indices.size() / 3;
+
+	for (int triangle_index = 0; triangle_index < triangle_count; ++triangle_index) {
+		const uint32_t ii = triangle_index * 3;
+		const CanonicalTriangle tri =
+				get_canonical_triangle(mesh_vertices, mesh_indices, ii, grid_position, block_size, layer_id);
+
+		const Vector3f pa = to_vec3f(mesh_vertices[tri.vertex[0]]);
+		const Vector3f pb = to_vec3f(mesh_vertices[tri.vertex[1]]);
+		const Vector3f pc = to_vec3f(mesh_vertices[tri.vertex[2]]);
+
+		const float triangle_area = math::get_triangle_area(pa, pb, pc);
+		if (triangle_area <= triangle_area_threshold) {
+			continue;
+		}
+
+		const float expected_count = triangle_area * density;
+		unsigned int count = static_cast<unsigned int>(expected_count);
+		const float remainder = expected_count - float(count);
+		if (remainder > 0.f) {
+			RandomPCG rng;
+			rng.seed(tri.seed);
+			if (rng.randf() < remainder) {
+				++count;
+			}
+		}
+		if (count == 0) {
+			continue;
+		}
+
+		const Vector3f na = to_vec3f(mesh_normals[tri.vertex[0]]);
+		const Vector3f nb = to_vec3f(mesh_normals[tri.vertex[1]]);
+		const Vector3f nc = to_vec3f(mesh_normals[tri.vertex[2]]);
+
+		for (unsigned int k = 0; k < count; ++k) {
+			const uint64_t candidate_key = mix64(tri.seed, k);
+			RandomPCG rng;
+			rng.seed(candidate_key);
+			const float t0 = rng.randf();
+			const float t1 = rng.randf();
+
+			const Vector3f bary = math::get_triangle_random_barycentric(t0, t1);
+			out_positions.push_back(math::interpolate_triangle(pa, pb, pc, bary));
+			out_normals.push_back(math::interpolate_triangle(na, nb, nc, bary));
+			out_seeds.push_back(mix64(candidate_key, SEED_SALT_INSTANCE));
+
+			if (out_indices != nullptr) {
+				out_indices->push_back(ii);
+			}
+			if (out_barycentrics != nullptr) {
+				// Barycentrics are expressed in the order of the triangle in the index buffer
+				float b[3];
+				b[tri.corner[0]] = bary.x;
+				b[tri.corner[1]] = bary.y;
+				b[tri.corner[2]] = bary.z;
+				out_barycentrics->push_back(b[0]);
+				out_barycentrics->push_back(b[1]);
+				out_barycentrics->push_back(b[2]);
+			}
+		}
+	}
+}
+
+void generate_seeded_one_point_per_triangle(
+		Span<const Vector3> mesh_vertices,
+		Span<const Vector3> mesh_normals,
+		Span<const int32_t> mesh_indices,
+		const float triangle_area_threshold,
+		const float jitter,
+		const float block_size,
+		const Vector3i grid_position,
+		const int layer_id,
+		StdVector<Vector3f> &out_positions,
+		StdVector<Vector3f> &out_normals,
+		StdVector<uint32_t> *out_indices,
+		StdVector<float> *out_barycentrics,
+		StdVector<uint64_t> &out_seeds
+) {
+	const int triangle_count = mesh_indices.size() / 3;
+	const float one_third = 1.f / 3.f;
+
+	for (int triangle_index = 0; triangle_index < triangle_count; ++triangle_index) {
+		const uint32_t ii = triangle_index * 3;
+		const CanonicalTriangle tri =
+				get_canonical_triangle(mesh_vertices, mesh_indices, ii, grid_position, block_size, layer_id);
+
+		const Vector3f pa = to_vec3f(mesh_vertices[tri.vertex[0]]);
+		const Vector3f pb = to_vec3f(mesh_vertices[tri.vertex[1]]);
+		const Vector3f pc = to_vec3f(mesh_vertices[tri.vertex[2]]);
+
+		if (triangle_area_threshold > 0.f) {
+			if (math::get_triangle_area(pa, pb, pc) < triangle_area_threshold) {
+				continue;
+			}
+		}
+
+		const Vector3f na = to_vec3f(mesh_normals[tri.vertex[0]]);
+		const Vector3f nb = to_vec3f(mesh_normals[tri.vertex[1]]);
+		const Vector3f nc = to_vec3f(mesh_normals[tri.vertex[2]]);
+
+		Vector3f bary(one_third);
+		if (jitter != 0.f) {
+			RandomPCG rng;
+			rng.seed(tri.seed);
+			const float t0 = rng.randf();
+			const float t1 = rng.randf();
+			bary = math::lerp(Vector3f(one_third), math::get_triangle_random_barycentric(t0, t1), jitter);
+		}
+
+		out_positions.push_back(math::interpolate_triangle(pa, pb, pc, bary));
+		out_normals.push_back(math::interpolate_triangle(na, nb, nc, bary));
+		out_seeds.push_back(mix64(mix64(tri.seed, 0), SEED_SALT_INSTANCE));
+
+		if (out_indices != nullptr) {
+			out_indices->push_back(ii);
+		}
+		if (out_barycentrics != nullptr) {
+			float b[3];
+			b[tri.corner[0]] = bary.x;
+			b[tri.corner[1]] = bary.y;
+			b[tri.corner[2]] = bary.z;
+			out_barycentrics->push_back(b[0]);
+			out_barycentrics->push_back(b[1]);
+			out_barycentrics->push_back(b[2]);
+		}
+	}
+}
+
 void generate_noise_at_positions_with_graph(
 		StdVector<Vector3f> &instance_positions,
 		const Vector3 mesh_block_origin_d,
@@ -833,6 +1105,7 @@ void filter_instances_by_octant(
 		StdVector<Vector3f> &instance_normals,
 		StdVector<uint32_t> *instance_indices,
 		StdVector<float> *instance_barycentrics,
+		StdVector<uint64_t> *instance_seeds,
 		const float block_size,
 		const uint8_t octant_mask
 ) {
@@ -846,6 +1119,9 @@ void filter_instances_by_octant(
 			unordered_remove(instance_normals, i);
 			if (instance_indices != nullptr) {
 				unordered_remove(*instance_indices, i);
+			}
+			if (instance_seeds != nullptr) {
+				unordered_remove(*instance_seeds, i);
 			}
 			if (instance_barycentrics != nullptr) {
 				unordered_remove(*instance_barycentrics, i * 3 + 2);
@@ -1001,10 +1277,13 @@ void VoxelInstanceGenerator::generate_transforms(
 	// static thread_local StdVector<float> g_noise_graph_output_cache;
 
 	static thread_local StdVector<float> g_barycentrics_cache;
+	// Parallel to `vertex_cache`. Only used with geometry seeding.
+	static thread_local StdVector<uint64_t> g_seed_cache;
 
 	StdVector<Vector3f> &vertex_cache = g_vertex_cache;
 	StdVector<Vector3f> &normal_cache = g_normal_cache;
 	StdVector<uint32_t> &index_cache = g_index_cache;
+	StdVector<uint64_t> &seed_cache = g_seed_cache;
 
 	StdVector<float> &barycentrics = g_barycentrics_cache;
 
@@ -1012,12 +1291,19 @@ void VoxelInstanceGenerator::generate_transforms(
 	normal_cache.clear();
 	index_cache.clear();
 	barycentrics.clear();
+	seed_cache.clear();
+
+	const bool seeding = _geometry_seeding_enabled;
+	// Fast emission picks triangles with a sequential generator, which cannot be made reproducible. Fall back to
+	// the area-based mode.
+	const EmitMode emit_mode = (seeding && _emit_mode == EMIT_FROM_FACES_FAST) ? EMIT_FROM_FACES : _emit_mode;
+	StdVector<uint64_t> *seed_cache_ptr = seeding ? &seed_cache : nullptr;
 
 	const bool voxel_material_filter_enabled = _voxel_material_filter_enabled;
 	const uint32_t voxel_material_filter_mask = _voxel_material_filter_mask;
 
 	const bool index_cache_used = voxel_material_filter_enabled;
-	const bool barycentrics_used = voxel_material_filter_enabled && _emit_mode != EMIT_FROM_VERTICES;
+	const bool barycentrics_used = voxel_material_filter_enabled && emit_mode != EMIT_FROM_VERTICES;
 
 	// Do an early check to see if there is any material that we can potentially find
 	if (voxel_material_filter_enabled) {
@@ -1037,74 +1323,138 @@ void VoxelInstanceGenerator::generate_transforms(
 
 	// Pick random points
 	// Generate base positions
-	switch (_emit_mode) {
-		case EMIT_FROM_VERTICES:
-			generate_random_points_from_vertices(
-					mesh.vertices,
-					mesh.normals,
-					_density,
-					block_size,
-					pcg0,
-					vertex_cache,
-					normal_cache,
-					index_cache_used ? &index_cache : nullptr
-			);
-			break;
+	if (seeding) {
+		const float area_threshold = math::squared(1 << lod_index) * _triangle_area_threshold_lod0;
+		switch (emit_mode) {
+			case EMIT_FROM_VERTICES:
+				generate_seeded_points_from_vertices(
+						mesh.vertices,
+						mesh.normals,
+						_density,
+						block_size,
+						grid_position,
+						layer_id,
+						vertex_cache,
+						normal_cache,
+						index_cache_used ? &index_cache : nullptr,
+						seed_cache
+				);
+				break;
 
-		case EMIT_FROM_FACES_FAST:
-			generate_random_points_from_triangles_fast(
-					mesh.vertices,
-					mesh.normals,
-					mesh.indices,
-					_density,
-					pcg0,
-					pcg1,
-					vertex_cache,
-					normal_cache,
-					index_cache_used ? &index_cache : nullptr,
-					barycentrics_used ? &barycentrics : nullptr
-			);
-			break;
+			case EMIT_FROM_FACES:
+				generate_seeded_points_from_triangles(
+						mesh.vertices,
+						mesh.normals,
+						mesh.indices,
+						_density,
+						area_threshold,
+						block_size,
+						grid_position,
+						layer_id,
+						vertex_cache,
+						normal_cache,
+						index_cache_used ? &index_cache : nullptr,
+						barycentrics_used ? &barycentrics : nullptr,
+						seed_cache
+				);
+				break;
 
-		case EMIT_FROM_FACES:
-			generate_random_points_from_triangles(
-					mesh.vertices,
-					mesh.normals,
-					mesh.indices,
-					_density,
-					math::squared(1 << lod_index) * _triangle_area_threshold_lod0,
-					pcg1,
-					vertex_cache,
-					normal_cache,
-					index_cache_used ? &index_cache : nullptr,
-					barycentrics_used ? &barycentrics : nullptr
-			);
-			break;
+			case EMIT_ONE_PER_TRIANGLE:
+				// Density has no effect here.
+				generate_seeded_one_point_per_triangle(
+						mesh.vertices,
+						mesh.normals,
+						mesh.indices,
+						area_threshold,
+						_jitter,
+						block_size,
+						grid_position,
+						layer_id,
+						vertex_cache,
+						normal_cache,
+						index_cache_used ? &index_cache : nullptr,
+						barycentrics_used ? &barycentrics : nullptr,
+						seed_cache
+				);
+				break;
 
-		case EMIT_ONE_PER_TRIANGLE:
-			// Density has no effect here.
-			generate_one_random_point_per_triangle(
-					mesh.vertices,
-					mesh.normals,
-					mesh.indices,
-					math::squared(1 << lod_index) * _triangle_area_threshold_lod0,
-					_jitter,
-					pcg1,
-					vertex_cache,
-					normal_cache,
-					index_cache_used ? &index_cache : nullptr,
-					barycentrics_used ? &barycentrics : nullptr
-			);
-			break;
+			default:
+				ZN_CRASH();
+		}
 
-		default:
-			ZN_CRASH();
+	} else {
+		switch (_emit_mode) {
+			case EMIT_FROM_VERTICES:
+				generate_random_points_from_vertices(
+						mesh.vertices,
+						mesh.normals,
+						_density,
+						block_size,
+						pcg0,
+						vertex_cache,
+						normal_cache,
+						index_cache_used ? &index_cache : nullptr
+				);
+				break;
+
+			case EMIT_FROM_FACES_FAST:
+				generate_random_points_from_triangles_fast(
+						mesh.vertices,
+						mesh.normals,
+						mesh.indices,
+						_density,
+						pcg0,
+						pcg1,
+						vertex_cache,
+						normal_cache,
+						index_cache_used ? &index_cache : nullptr,
+						barycentrics_used ? &barycentrics : nullptr
+				);
+				break;
+
+			case EMIT_FROM_FACES:
+				generate_random_points_from_triangles(
+						mesh.vertices,
+						mesh.normals,
+						mesh.indices,
+						_density,
+						math::squared(1 << lod_index) * _triangle_area_threshold_lod0,
+						pcg1,
+						vertex_cache,
+						normal_cache,
+						index_cache_used ? &index_cache : nullptr,
+						barycentrics_used ? &barycentrics : nullptr
+				);
+				break;
+
+			case EMIT_ONE_PER_TRIANGLE:
+				// Density has no effect here.
+				generate_one_random_point_per_triangle(
+						mesh.vertices,
+						mesh.normals,
+						mesh.indices,
+						math::squared(1 << lod_index) * _triangle_area_threshold_lod0,
+						_jitter,
+						pcg1,
+						vertex_cache,
+						normal_cache,
+						index_cache_used ? &index_cache : nullptr,
+						barycentrics_used ? &barycentrics : nullptr
+				);
+				break;
+
+			default:
+				ZN_CRASH();
+		}
 	}
 
 #ifdef DEV_ENABLED
 	if (barycentrics_used) {
 		ZN_ASSERT((barycentrics.size() % 3) == 0);
 		ZN_ASSERT(barycentrics.size() / 3 == vertex_cache.size());
+	}
+	if (seeding) {
+		ZN_ASSERT(seed_cache.size() == vertex_cache.size());
 	}
 #endif
 
@@ -1117,6 +1467,7 @@ void VoxelInstanceGenerator::generate_transforms(
 				normal_cache,
 				index_cache_used ? &index_cache : nullptr,
 				barycentrics_used ? &barycentrics : nullptr,
+				seed_cache_ptr,
 				block_size,
 				octant_mask
 		);
@@ -1128,11 +1479,12 @@ void VoxelInstanceGenerator::generate_transforms(
 				normal_cache,
 				barycentrics,
 				index_cache,
+				seed_cache_ptr,
 				mesh.indices,
 				mesh.texture_data,
 				_voxel_material_filter_threshold,
 				_voxel_material_filter_mask,
-				_emit_mode
+				emit_mode
 		);
 
 		// Index cache has no use yet after this. To detect future mistakes if any, make it obvious by clearing it
@@ -1226,6 +1578,9 @@ void VoxelInstanceGenerator::generate_transforms(
 					unordered_remove(vertex_cache, i);
 					unordered_remove(normal_cache, i);
 					unordered_remove(noise_cache, i);
+					if (seeding) {
+						unordered_remove(seed_cache, i);
+					}
 					// We don't use the index cache after this... for now
 					// if (index_cache_used) {
 					// 	unordered_remove(index_cache, i);
@@ -1237,12 +1592,23 @@ void VoxelInstanceGenerator::generate_transforms(
 		} else {
 			for (size_t i = 0; i < vertex_cache.size();) {
 				const float n = noise_cache[i];
-				const float r = pcg1.randf();
+				float r;
+				if (seeding) {
+					// Own generator per candidate so the outcome doesn't depend on other candidates
+					RandomPCG noise_rng;
+					noise_rng.seed(mix64(seed_cache[i], SEED_SALT_NOISE));
+					r = noise_rng.randf();
+				} else {
+					r = pcg1.randf();
+				}
 				const float d = n / falloff;
 				if (d < 0.f || r > d * d) {
 					unordered_remove(vertex_cache, i);
 					unordered_remove(normal_cache, i);
 					unordered_remove(noise_cache, i);
+					if (seeding) {
+						unordered_remove(seed_cache, i);
+					}
 					// We don't use the index cache after this... for now
 					// if (index_cache_used) {
 					// 	unordered_remove(index_cache, i);
@@ -1290,8 +1656,19 @@ void VoxelInstanceGenerator::generate_transforms(
 	const Vector3f fixed_look_axis_alternative = up_mode == UP_MODE_POSITIVE_Y ? Vector3f(0, 1, 0) : Vector3f(1, 0, 0);
 	const Vector3f mesh_block_origin = to_vec3f(grid_position * block_size);
 
+	// With geometry seeding, each candidate draws from its own generator, so that the amount of draws made for other
+	// candidates doesn't change its result
+	RandomPCG candidate_rng;
+
 	// Calculate orientations and scales
 	for (size_t vertex_index = 0; vertex_index < vertex_cache.size(); ++vertex_index) {
+		RandomPCG *rng_ptr = &pcg1;
+		if (seeding) {
+			candidate_rng.seed(seed_cache[vertex_index]);
+			rng_ptr = &candidate_rng;
+		}
+		RandomPCG &rng = *rng_ptr;
+
 		Transform3f t;
 		t.origin = vertex_cache[vertex_index];
 
@@ -1343,7 +1720,7 @@ void VoxelInstanceGenerator::generate_transforms(
 				ny = math::dot(surface_normal, global_up);
 			}
 
-			if (slope_filter.should_discard_cosine(ny, pcg1)) {
+			if (slope_filter.should_discard_cosine(ny, rng)) {
 				continue;
 			}
 		}
@@ -1358,7 +1735,7 @@ void VoxelInstanceGenerator::generate_transforms(
 				y = sphere_distance;
 			}
 
-			if (height_filter.should_discard(y, pcg1)) {
+			if (height_filter.should_discard(y, rng)) {
 				continue;
 			}
 		}
@@ -1366,7 +1743,7 @@ void VoxelInstanceGenerator::generate_transforms(
 		t.origin += offset_along_normal * axis_y;
 
 		// Allows to use two faces of a single rock to create variety in the same layer
-		if (random_vertical_flip && (pcg1.rand() & 1) == 1) {
+		if (random_vertical_flip && (rng.rand() & 1) == 1) {
 			axis_y = -axis_y;
 			// TODO Should have to flip another axis as well?
 		}
@@ -1379,7 +1756,7 @@ void VoxelInstanceGenerator::generate_transforms(
 			do {
 				// TODO Optimization: a pool of precomputed random directions would do the job too? Or would it waste
 				// the cache?
-				dir = math::normalized(Vector3f(pcg1.randf() - 0.5f, pcg1.randf() - 0.5f, pcg1.randf() - 0.5f));
+				dir = math::normalized(Vector3f(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f));
 				// TODO Any way to check if the two vectors are close to aligned without normalizing `dir`?
 			} while (Math::abs(math::dot(dir, axis_y)) > 0.9999f);
 
@@ -1401,7 +1778,7 @@ void VoxelInstanceGenerator::generate_transforms(
 		t.basis = Basis3f(axis_x, axis_y, axis_z);
 
 		if (scale_range > 0.f) {
-			float r = pcg1.randf();
+			float r = rng.randf();
 
 			switch (_scale_distribution) {
 				case DISTRIBUTION_QUADRATIC:
@@ -1676,6 +2053,19 @@ bool VoxelInstanceGenerator::get_random_vertical_flip() const {
 	return _random_vertical_flip;
 }
 
+void VoxelInstanceGenerator::set_geometry_seeding_enabled(bool enabled) {
+	if (enabled == _geometry_seeding_enabled) {
+		return;
+	}
+	_geometry_seeding_enabled = enabled;
+	emit_changed();
+	notify_property_list_changed();
+}
+
+bool VoxelInstanceGenerator::is_geometry_seeding_enabled() const {
+	return _geometry_seeding_enabled;
+}
+
 void VoxelInstanceGenerator::set_random_rotation(bool enabled) {
 	if (enabled != _random_rotation) {
 		_random_rotation = enabled;
@@ -1938,6 +2328,11 @@ void VoxelInstanceGenerator::_on_noise_graph_changed() {
 void VoxelInstanceGenerator::get_configuration_warnings(PackedStringArray &warnings) const {
 	Ref<pg::VoxelGraphFunction> noise_graph = get_noise_graph();
 
+	if (_geometry_seeding_enabled && _emit_mode == EMIT_FROM_FACES_FAST) {
+		warnings.append(String("Geometry seeding does not support the FacesFast emit mode. The Faces mode is used "
+							   "instead."));
+	}
+
 	if (noise_graph.is_valid()) {
 		// Graph compiles?
 		zylann::godot::get_resource_configuration_warnings(**noise_graph, warnings, []() { return "noise_graph: "; });
@@ -2057,6 +2452,9 @@ void VoxelInstanceGenerator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_random_vertical_flip", "enabled"), &Self::set_random_vertical_flip);
 	ClassDB::bind_method(D_METHOD("get_random_vertical_flip"), &Self::get_random_vertical_flip);
 
+	ClassDB::bind_method(D_METHOD("set_geometry_seeding_enabled", "enabled"), &Self::set_geometry_seeding_enabled);
+	ClassDB::bind_method(D_METHOD("is_geometry_seeding_enabled"), &Self::is_geometry_seeding_enabled);
+
 	ClassDB::bind_method(D_METHOD("set_random_rotation", "enabled"), &Self::set_random_rotation);
 	ClassDB::bind_method(D_METHOD("get_random_rotation"), &Self::get_random_rotation);
 
@@ -2137,6 +2535,12 @@ void VoxelInstanceGenerator::_bind_methods() {
 			PropertyInfo(Variant::FLOAT, "triangle_area_threshold", PROPERTY_HINT_RANGE, "0.0, 10.0, 0.01"),
 			"set_triangle_area_threshold",
 			"get_triangle_area_threshold"
+	);
+
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "geometry_seeding_enabled"),
+			"set_geometry_seeding_enabled",
+			"is_geometry_seeding_enabled"
 	);
 
 	ADD_GROUP("Scale", "");

@@ -167,6 +167,12 @@ public:
 	void set_snap_to_generator_sdf_sample_count(int new_sample_count);
 	int get_snap_to_generator_sdf_sample_count() const;
 
+	// When enabled, each candidate instance draws its random values from a seed computed from the world-space
+	// positions of the mesh vertex or triangle it was emitted from, and from the layer ID. This makes instances on
+	// unchanged geometry reproducible when a block is generated again after its mesh changed elsewhere.
+	void set_geometry_seeding_enabled(bool enabled);
+	bool is_geometry_seeding_enabled() const;
+
 	static inline int get_octant_index(const Vector3f pos, float half_block_size) {
 		return get_octant_index(pos.x > half_block_size, pos.y > half_block_size, pos.z > half_block_size);
 	}
@@ -209,6 +215,7 @@ private:
 
 	bool _random_vertical_flip = false;
 	bool _random_rotation = true;
+	bool _geometry_seeding_enabled = false;
 	EmitMode _emit_mode = EMIT_FROM_VERTICES;
 	Distribution _scale_distribution = DISTRIBUTION_QUADRATIC;
 	Ref<Noise> _noise;
