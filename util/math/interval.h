@@ -11,6 +11,20 @@ namespace math {
 namespace interval_impl {
 void check_range_once(float min, float max);
 void check_range_once(double min, double max);
+
+// Product for interval arithmetic where an exact zero factor gives exactly zero, even when the other factor is
+// infinite. A bound is only infinite because the range of a value is unknown, while the real value is always finite,
+// and zero times any finite value is zero. The plain product `0 * inf` is NaN, and a NaN bound silently turns into a
+// finite (wrong) range in functions based on comparisons, such as `clamp` and `smoothstep`.
+template <typename T>
+inline T mul_zero_safe(const T a, const T b) {
+	return (a == T(0) || b == T(0)) ? T(0) : a * b;
+}
+
+template <typename T>
+inline bool is_nan(const T v) {
+	return v != v;
+}
 } // namespace interval_impl
 
 // For interval arithmetic
@@ -124,8 +138,8 @@ struct IntervalT {
 	}
 
 	inline IntervalT operator*(T x) const {
-		const T a = min * x;
-		const T b = max * x;
+		const T a = interval_impl::mul_zero_safe(min, x);
+		const T b = interval_impl::mul_zero_safe(max, x);
 		if (a < b) {
 			return IntervalT(a, b);
 		} else {
@@ -136,10 +150,10 @@ struct IntervalT {
 	inline IntervalT operator*(const IntervalT &other) const {
 		// Note, if the two operands have the same source (i.e you are doing x^2), this may lead to suboptimal results.
 		// You may then prefer using a more dedicated function.
-		const T a = min * other.min;
-		const T b = min * other.max;
-		const T c = max * other.min;
-		const T d = max * other.max;
+		const T a = interval_impl::mul_zero_safe(min, other.min);
+		const T b = interval_impl::mul_zero_safe(min, other.max);
+		const T c = interval_impl::mul_zero_safe(max, other.min);
+		const T d = interval_impl::mul_zero_safe(max, other.max);
 		return IntervalT{ math::min(a, b, c, d), math::max(a, b, c, d) };
 	}
 
@@ -164,6 +178,11 @@ struct IntervalT {
 		const T b = min / other.max;
 		const T c = max / other.min;
 		const T d = max / other.max;
+		if (interval_impl::is_nan(a) || interval_impl::is_nan(b) || interval_impl::is_nan(c) ||
+			interval_impl::is_nan(d)) {
+			// Infinite divided by infinite. The range is unknown.
+			return IntervalT::from_infinity();
+		}
 		return IntervalT{ math::min(a, b, c, d), math::max(a, b, c, d) };
 	}
 
@@ -255,18 +274,32 @@ inline IntervalT<T> clamp(const IntervalT<T> &i, const IntervalT<T> &p_min, cons
 template <typename T>
 inline IntervalT<T> lerp(const IntervalT<T> &a, const IntervalT<T> &b, const IntervalT<T> &t) {
 	if (t.is_single_value()) {
-		return IntervalT<T>(lerp(a.min, b.min, t.min), lerp(a.max, b.max, t.min));
+		const T lo = lerp(a.min, b.min, t.min);
+		const T hi = lerp(a.max, b.max, t.min);
+		if (interval_impl::is_nan(lo) || interval_impl::is_nan(hi)) {
+			// Infinite minus infinite. The range is unknown.
+			return IntervalT<T>::from_infinity();
+		}
+		return IntervalT<T>(lo, hi);
 	}
 
 	// TODO Could just write scalar `lerp` calls?
-	const T v0 = a.min + t.min * (b.min - a.min);
-	const T v1 = a.max + t.min * (b.min - a.max);
-	const T v2 = a.min + t.max * (b.min - a.min);
-	const T v3 = a.max + t.max * (b.min - a.max);
-	const T v4 = a.min + t.min * (b.max - a.min);
-	const T v5 = a.max + t.min * (b.max - a.max);
-	const T v6 = a.min + t.max * (b.max - a.min);
-	const T v7 = a.max + t.max * (b.max - a.max);
+	using interval_impl::mul_zero_safe;
+	const T v0 = a.min + mul_zero_safe(t.min, b.min - a.min);
+	const T v1 = a.max + mul_zero_safe(t.min, b.min - a.max);
+	const T v2 = a.min + mul_zero_safe(t.max, b.min - a.min);
+	const T v3 = a.max + mul_zero_safe(t.max, b.min - a.max);
+	const T v4 = a.min + mul_zero_safe(t.min, b.max - a.min);
+	const T v5 = a.max + mul_zero_safe(t.min, b.max - a.max);
+	const T v6 = a.min + mul_zero_safe(t.max, b.max - a.min);
+	const T v7 = a.max + mul_zero_safe(t.max, b.max - a.max);
+
+	if (interval_impl::is_nan(v0) || interval_impl::is_nan(v1) || interval_impl::is_nan(v2) ||
+		interval_impl::is_nan(v3) || interval_impl::is_nan(v4) || interval_impl::is_nan(v5) ||
+		interval_impl::is_nan(v6) || interval_impl::is_nan(v7)) {
+		// Infinite minus infinite. The range is unknown.
+		return IntervalT<T>::from_infinity();
+	}
 
 	return IntervalT<T>(min(v0, v1, v2, v3, v4, v5, v6, v7), max(v0, v1, v2, v3, v4, v5, v6, v7));
 }
@@ -450,6 +483,10 @@ inline IntervalT<T> polynomial_second_degree(const IntervalT<T> x, T a, T b, T c
 
 	const T y0 = a * x.min * x.min + b * x.min + c;
 	const T y1 = a * x.max * x.max + b * x.max + c;
+	if (interval_impl::is_nan(y0) || interval_impl::is_nan(y1)) {
+		// Infinite terms of opposite signs. The range is unknown.
+		return IntervalT<T>::from_infinity();
+	}
 
 	if (x.min < parabola_x && x.max > parabola_x) {
 		// The interval includes the tip
