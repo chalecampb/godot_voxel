@@ -414,8 +414,14 @@ public:
 			return _ranges[address];
 		}
 
-		inline void set_output(uint32_t i, const math::Interval r) {
+		inline void set_output(uint32_t i, math::Interval r) {
 			const uint32_t address = get_output_address(i);
+			// A NaN bound makes comparison-based functions (clamp, smoothstep, min, max) produce finite but wrong
+			// ranges, which the optimized execution map and block shortcuts then trust. Real values are never NaN,
+			// so the range is simply unknown.
+			if (math::interval_impl::is_nan(r.min) || math::interval_impl::is_nan(r.max)) {
+				r = math::Interval::from_infinity();
+			}
 			_ranges[address] = r;
 		}
 
