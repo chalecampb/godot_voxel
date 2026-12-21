@@ -6,6 +6,7 @@
 #include "nodes/cached_2d.h"
 #include "nodes/cell_noise.h"
 #include "nodes/curve.h"
+#include "nodes/eroded_terrain_height.h"
 #include "nodes/image.h"
 #include "nodes/inputs.h"
 #include "nodes/math_funcs.h"
@@ -88,6 +89,7 @@ NodeTypeDB::NodeTypeDB() {
 register_cell_noise_nodes(types);
 register_plane_envelope_node(types);
 	register_sdf_nodes(types);
+	register_eroded_terrain_height_node(types);
 
 	CRASH_COND(_expression_functions.size() > 0);
 
