@@ -320,7 +320,11 @@ void send_mesh_requests(
 			auto mesh_block_it = lod.mesh_map_state.map.find(mesh_to_update.position);
 			// A block must have been allocated before we ask for a mesh update
 			ZN_ASSERT_CONTINUE(mesh_block_it != lod.mesh_map_state.map.end());
+
 			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = mesh_block_it->second;
+			// Do this first in case of error
+			mesh_block.update_list_index = -1;
+
 			// All blocks we get here must be in the scheduled state
 			ZN_ASSERT_CONTINUE(mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT);
 
@@ -385,7 +389,6 @@ void send_mesh_requests(
 			task_scheduler.push_main_task(task);
 
 			mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
-			mesh_block.update_list_index = -1;
 		}
 
 		lod.mesh_blocks_pending_update.clear();
@@ -951,7 +954,14 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 	profiling_clock.restart();
 	if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
 		process_octree_streaming(
-				state, data, _viewer_pos, data_blocks_to_save, data_blocks_to_load, settings, stream_enabled
+				state,
+				data,
+				to_span(update_data.viewers),
+				_volume_transform,
+				data_blocks_to_save,
+				data_blocks_to_load,
+				settings,
+				stream_enabled
 		);
 	} else {
 		process_clipbox_streaming(
