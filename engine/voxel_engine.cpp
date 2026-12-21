@@ -336,6 +336,10 @@ void VoxelEngine::push_gpu_task(IGPUTask *task) {
 	_gpu_task_runner.push(task);
 }
 
+bool VoxelEngine::is_gpu_runner_usable() const {
+	return _gpu_task_runner.is_usable();
+}
+
 uint32_t VoxelEngine::get_pending_gpu_tasks_count() const {
 	return _gpu_task_runner.get_pending_task_count();
 }

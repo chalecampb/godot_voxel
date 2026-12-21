@@ -151,9 +151,16 @@ void ThreadedTaskRunner::enqueue(Span<IThreadedTask *> new_tasks, bool serial) {
 	}
 }
 
+static thread_local bool g_tls_is_pool_thread = false;
+
+bool ThreadedTaskRunner::is_current_thread_pool_thread() {
+	return g_tls_is_pool_thread;
+}
+
 void ThreadedTaskRunner::thread_func_static(void *p_data) {
 	ThreadData &data = *static_cast<ThreadData *>(p_data);
 	ThreadedTaskRunner &pool = *data.pool;
+	g_tls_is_pool_thread = true;
 
 	if (!data.name.empty()) {
 		Thread::set_name(data.name.c_str());

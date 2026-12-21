@@ -242,6 +242,7 @@ public:
 	}
 
 	uint32_t get_pending_gpu_tasks_count() const;
+	bool is_gpu_runner_usable() const;
 #endif
 
 	void process();
