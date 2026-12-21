@@ -76,6 +76,7 @@ void test_voxel_graph_editor_create_dynamic_layout_node();
 void test_voxel_graph_script_texture_2d_gpu_shader_compiles();
 #endif
 void test_interval_zero_times_unbounded();
+void test_interval_smooth_union_unbounded();
 void test_voxel_graph_zero_times_unbounded_range();
 
 } // namespace zylann::voxel::tests

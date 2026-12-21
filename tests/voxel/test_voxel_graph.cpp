@@ -3795,6 +3795,36 @@ static void test_zero_times_unbounded_range_graph(const bool use_divide) {
 	}
 }
 
+// A smooth union where one operand has an unbounded range must not lose the bound that `min` and `max` would drop when
+// a corner evaluates to NaN (lerp with an infinite operand times zero).
+void test_interval_smooth_union_unbounded() {
+	using math::Interval;
+	const real_t inf = std::numeric_limits<real_t>::infinity();
+	const Interval a(-264, inf);
+	const Interval b(129, 395);
+	const real_t s = 2;
+
+	const Interval r = math::sdf_smooth_union<real_t>(a, b, s);
+	ZN_TEST_ASSERT(!std::isnan(r.min) && !std::isnan(r.max));
+
+	// Any actual pair of values inside the operand ranges must be inside the result
+	const real_t a_samples[] = { -264, -100, 0, 129, 200, 395, 1000 };
+	const real_t b_samples[] = { 129, 200, 395 };
+	for (const real_t av : a_samples) {
+		for (const real_t bv : b_samples) {
+			const real_t v = math::sdf_smooth_union(av, bv, s);
+			if (!r.contains(v)) {
+				ZN_PRINT_ERROR(format("smooth union of {} and {} is {}, outside of {}, {}", av, bv, v, r.min, r.max));
+			}
+			ZN_TEST_ASSERT(r.contains(v));
+		}
+	}
+
+	// Finite operands keep a tight range
+	const Interval f = math::sdf_smooth_union<real_t>(Interval(0, 10), Interval(20, 30), s);
+	ZN_TEST_ASSERT(f.min >= -1 && f.max <= 10);
+}
+
 void test_voxel_graph_zero_times_unbounded_range() {
 	test_zero_times_unbounded_range_graph(false);
 	test_zero_times_unbounded_range_graph(true);
