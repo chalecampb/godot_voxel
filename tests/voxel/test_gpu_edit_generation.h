@@ -10,6 +10,9 @@ void test_gpu_edit_wait_registry_cancel_wakes_and_flags();
 void test_gpu_edit_generation_matches_cpu_at_lod_0_1_2();
 void test_gpu_runner_drops_cancelled_tasks();
 void test_gpu_edit_generation_cancel_does_not_wait_for_queue();
+#if defined(VOXEL_ENABLE_MESH_SDF) && defined(VOXEL_ENABLE_MODIFIERS)
+void test_gpu_edit_generation_mesh_modifier_matches_cpu();
+#endif
 #endif
 
 } // namespace zylann::voxel::tests
