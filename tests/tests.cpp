@@ -16,6 +16,7 @@
 
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_collision_block_publication.h"
+#include "voxel/test_cached_2d.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_cell_noise_nodes.h"
 #include "voxel/test_plane_envelope_node.h"
@@ -149,6 +150,40 @@ VOXEL_TEST(test_plane_envelope_shader);
 	VOXEL_TEST(test_hash_2d_node_matches_reference);
 	VOXEL_TEST(test_hash_2d_node_range);
 	VOXEL_TEST(test_hash_2d_node_shader_generation);
+	VOXEL_TEST(test_cached_2d_cache_levels_follow_the_function);
+	VOXEL_TEST(test_cached_2d_cache_finest_level_halves_the_error_at_a_step);
+	VOXEL_TEST(test_cached_2d_cache_global_stats_count_tiles);
+	VOXEL_TEST(test_cached_2d_cache_never_evaluates_a_position_twice_in_a_tile);
+VOXEL_TEST(test_cached_2d_cache_exact_at_whole_metres);
+	VOXEL_TEST(test_cached_2d_cache_stays_within_tolerance);
+	VOXEL_TEST(test_cached_2d_cache_tile_edges_are_continuous);
+	VOXEL_TEST(test_cached_2d_cache_is_deterministic);
+	VOXEL_TEST(test_cached_2d_cache_memory_is_bounded);
+	VOXEL_TEST(test_cached_2d_cache_keeps_recently_used_tiles);
+	VOXEL_TEST(test_cached_2d_cache_builds_each_tile_once_across_threads);
+	VOXEL_TEST(test_cached_2d_cache_smooth_tiles_are_cheap);
+	VOXEL_TEST(test_cached_2d_cache_range_is_sound);
+	VOXEL_TEST(test_cached_2d_cache_range_rejects_non_finite_values);
+	VOXEL_TEST(test_cached_2d_cache_non_finite_inputs);
+	VOXEL_TEST(test_cached_2d_cache_rejects_invalid_parameters);
+	VOXEL_TEST(test_cached_2d_node_exact_at_whole_metres);
+	VOXEL_TEST(test_cached_2d_node_stays_within_tolerance);
+	VOXEL_TEST(test_cached_2d_node_uses_the_cache_only_up_to_max_cached_lod);
+	VOXEL_TEST(test_cached_2d_node_max_cached_lod_zero_and_eight);
+	VOXEL_TEST(test_cached_2d_node_range_is_sound_at_every_lod);
+	VOXEL_TEST(test_cached_2d_node_rejects_invalid_setup);
+	VOXEL_TEST(test_cached_2d_node_reports_inner_compile_error);
+	VOXEL_TEST(test_cached_2d_node_recompile_applies_function_edit);
+	VOXEL_TEST(test_cached_2d_node_rejects_cycles);
+	VOXEL_TEST(test_cached_2d_node_save_load);
+	VOXEL_TEST(test_cached_2d_node_range_is_sound);
+	VOXEL_TEST(test_cached_2d_node_multiple_and_constant);
+	VOXEL_TEST(test_cached_2d_node_block_order_independent);
+	VOXEL_TEST(test_voxel_graph_lod_hook_keeps_results_without_cached_2d);
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_cached_2d_node_shader_equals_function_expansion);
+	VOXEL_TEST(test_cached_2d_node_shader_inside_function);
+#endif
 	VOXEL_TEST(test_voxel_graph_clamp_simplification);
 	VOXEL_TEST(test_voxel_graph_generator_expressions);
 	VOXEL_TEST(test_voxel_graph_generator_expressions_2);
