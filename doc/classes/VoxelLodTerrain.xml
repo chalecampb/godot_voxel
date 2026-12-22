@@ -334,6 +334,9 @@
 		<member name="threaded_update_enabled" type="bool" setter="set_threaded_update_enabled" getter="is_threaded_update_enabled" default="false">
 			When enabled, this node will run a large part of its update cycle in a separate thread. Otherwise, it will run on the main thread.
 		</member>
+		<member name="gpu_generation_min_lod" type="int" setter="set_generator_gpu_min_lod" getter="get_generator_gpu_min_lod" default="0">
+			When [member use_gpu_generation] is enabled, blocks of LODs below this index are generated on the CPU, and blocks of this LOD and above are generated on the GPU. The choice only depends on the LOD of the block. The default of 0 generates every LOD on the GPU. Detail normal maps are not affected.
+		</member>
 		<member name="use_gpu_generation" type="bool" setter="set_generator_use_gpu" getter="get_generator_use_gpu" default="false">
 			Enables GPU block generation, which can speed it up. This is only valid for generators that support it. Vulkan is required.
 		</member>

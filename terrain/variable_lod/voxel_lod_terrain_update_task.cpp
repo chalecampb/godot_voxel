@@ -104,7 +104,7 @@ void request_block_generate(
 	params.drop_beyond_max_distance = allow_drop;
 	params.data = data;
 #ifdef VOXEL_ENABLE_GPU
-	params.use_gpu = settings.generator_use_gpu;
+	params.use_gpu = settings.should_generate_on_gpu(lod_index);
 #endif
 	params.cancellation_token = cancellation_token;
 
@@ -179,7 +179,7 @@ void request_block_load(
 				stream_dependency,
 				priority_dependency,
 				settings.cache_generated_blocks,
-				settings.generator_use_gpu,
+				settings.should_generate_on_gpu(lod_index),
 				data,
 				cancellation_token
 		));
@@ -396,7 +396,7 @@ void send_mesh_requests(
 					settings.detail_texture_generator_override_begin_lod_index;
 			task->detail_texture_use_gpu = settings.detail_textures_use_gpu;
 #endif
-			task->block_generation_use_gpu = settings.generator_use_gpu;
+			task->block_generation_use_gpu = settings.should_generate_on_gpu(lod_index);
 			task->cancellation_token = mesh_to_update.cancellation_token;
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
