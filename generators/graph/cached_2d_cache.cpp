@@ -130,7 +130,7 @@ StdString Cached2DCache::validate_params(
 		return "tolerance must be a finite number above 0";
 	}
 	if (max_level < 0 || max_level > MAX_LEVEL_LIMIT) {
-		return "max_level must be between 0 and 3";
+		return "max_level must be between 0 and 4";
 	}
 	if (max_memory_mib < 4 || max_memory_mib > 65536) {
 		return "max_memory_mib must be between 4 and 65536";

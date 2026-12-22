@@ -17,7 +17,7 @@ namespace zylann::voxel::pg {
 // Lazily filled, thread-shared cache of a smooth 2D function, used by the Cached2D graph node.
 //
 // The plane is cut into world-aligned square tiles of TILE_SIZE metres. Each tile stores the function sampled on a
-// lattice whose spacing is chosen per tile among 1, 1/2, 1/4 and 1/8 metre (levels 0..3), as coarse as the function
+// lattice whose spacing is chosen per tile among 1, 1/2, 1/4, 1/8 and 1/16 metre (levels 0..4), as coarse as the function
 // allows while the interpolated surface stays within `tolerance` of it. Values between nodes are bilinear.
 //
 // Everything a lookup returns is a pure function of the evaluated function, the parameters and the position. It does not
@@ -25,7 +25,7 @@ namespace zylann::voxel::pg {
 class Cached2DCache {
 public:
 	static constexpr int TILE_SIZE = 8;
-	static constexpr int MAX_LEVEL_LIMIT = 3;
+	static constexpr int MAX_LEVEL_LIMIT = 4;
 	static constexpr int SHARDS = 16;
 	// Range queries over more tiles than this are refused, so the caller analyses the function instead.
 	static constexpr int MAX_RANGE_TILES = 64;
@@ -36,7 +36,7 @@ public:
 		// Allowed surface error, in metres: |height difference| / sqrt(1 + slope^2).
 		float tolerance = 0.07f;
 		// Finest level allowed. Level k has a lattice spacing of 1 / 2^k metres.
-		int max_level = 3;
+		int max_level = 4;
 		// Upper bound of the memory held by tiles.
 		size_t max_bytes = size_t(256) * 1024 * 1024;
 	};

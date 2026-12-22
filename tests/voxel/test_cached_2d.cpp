@@ -187,6 +187,25 @@ void test_cached_2d_cache_levels_follow_the_function() {
 }
 
 // Requirements: WRLD-36
+void test_cached_2d_cache_finest_level_halves_the_error_at_a_step() {
+	// A jump narrower than the finest cell cannot be followed. A finer lattice makes the blur around it narrower.
+	const Field step = [](float x, float) { return x < 20.03f ? 0.f : 3.f; };
+	float worst[2];
+	for (int k = 0; k < 2; ++k) {
+		FieldEvaluator evaluator(step);
+		Cached2DCache cache(evaluator, make_params(0.01f, 3 + k, BIG_BUDGET));
+		ZN_TEST_ASSERT(cache.get_level_at(20.5f, 4.f) == 3 + k);
+		worst[k] = 0.f;
+		for (float x = 19.9f; x < 20.2f; x += 1.f / 256.f) {
+			worst[k] = std::max(worst[k], std::abs(sample_one(cache, x, 4.f) - step(x, 4.f)));
+		}
+	}
+	// The step stays inside the 1.5 m budget of isolated edges only if the finer level is available
+	ZN_TEST_ASSERT(worst[1] < worst[0]);
+	ZN_TEST_ASSERT(worst[1] <= 1.6f);
+}
+
+// Requirements: WRLD-36
 void test_cached_2d_cache_exact_at_whole_metres() {
 	FieldEvaluator evaluator(rough_field);
 	Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
@@ -501,14 +520,14 @@ void test_cached_2d_cache_non_finite_inputs() {
 // Requirements: WRLD-36
 void test_cached_2d_cache_rejects_invalid_parameters() {
 	typedef Cached2DCache C;
-	ZN_TEST_ASSERT(C::validate_params(0.07f, 3, 256, 1).empty());
+	ZN_TEST_ASSERT(C::validate_params(0.07f, 4, 256, 1).empty());
 	ZN_TEST_ASSERT(C::validate_params(0.07f, 0, 4, 0).empty());
 	ZN_TEST_ASSERT(!C::validate_params(0.f, 3, 256, 1).empty());
 	ZN_TEST_ASSERT(!C::validate_params(-1.f, 3, 256, 1).empty());
 	ZN_TEST_ASSERT(!C::validate_params(NAN, 3, 256, 1).empty());
 	ZN_TEST_ASSERT(!C::validate_params(INFINITY, 3, 256, 1).empty());
 	ZN_TEST_ASSERT(!C::validate_params(0.07f, -1, 256, 1).empty());
-	ZN_TEST_ASSERT(!C::validate_params(0.07f, 4, 256, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(0.07f, 5, 256, 1).empty());
 	ZN_TEST_ASSERT(!C::validate_params(0.07f, 3, 3, 1).empty());
 	ZN_TEST_ASSERT(!C::validate_params(0.07f, 3, 65537, 1).empty());
 	ZN_TEST_ASSERT(!C::validate_params(0.07f, 3, 256, -1).empty());
@@ -843,8 +862,8 @@ void test_cached_2d_node_rejects_invalid_setup() {
 			const char *message;
 		};
 		const Case cases[] = {
-			{ 2, 4, "max_level must be between 0 and 3" },
-			{ 2, -1, "max_level must be between 0 and 3" },
+			{ 2, 5, "max_level must be between 0 and 4" },
+			{ 2, -1, "max_level must be between 0 and 4" },
 			{ 3, 3, "max_memory_mib must be between 4 and 65536" },
 			{ 3, 70000, "max_memory_mib must be between 4 and 65536" },
 			{ 4, -1, "max_cached_lod must be between 0 and 8" },

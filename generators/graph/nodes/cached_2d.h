@@ -130,7 +130,7 @@ void register_cached_2d_nodes(Span<NodeType> types) {
 	NodeType::Param func_param("function", VoxelGraphFunction::get_class_static(), nullptr);
 	t.params.push_back(func_param);
 	t.params.push_back(NodeType::Param("tolerance", Variant::FLOAT, 0.07f));
-	t.params.push_back(NodeType::Param("max_level", Variant::INT, 3));
+	t.params.push_back(NodeType::Param("max_level", Variant::INT, 4));
 	t.params.push_back(NodeType::Param("max_memory_mib", Variant::INT, 256));
 	t.params.push_back(NodeType::Param("max_cached_lod", Variant::INT, 1));
 
