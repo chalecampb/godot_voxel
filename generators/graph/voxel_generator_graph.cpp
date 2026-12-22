@@ -2475,7 +2475,21 @@ Dictionary VoxelGeneratorGraph::_b_get_cached_2d_stats() {
 		per_level.push_back(static_cast<int64_t>(stats.tiles_per_level[i]));
 	}
 	d["tiles_per_level"] = per_level;
+	Array runs;
+	Array skips;
+	for (unsigned int i = 0; i <= pg::Cached2DCache::MAX_LEVEL_LIMIT; ++i) {
+		runs.push_back(static_cast<int64_t>(stats.second_stage_runs[i]));
+		skips.push_back(static_cast<int64_t>(stats.second_stage_skips[i]));
+	}
+	d["second_stage_runs"] = runs;
+	d["second_stage_skips"] = skips;
+	d["sparse_accepts"] = static_cast<int64_t>(stats.sparse_accepts);
+	d["sparse_escalations"] = static_cast<int64_t>(stats.sparse_escalations);
 	return d;
+}
+
+void VoxelGeneratorGraph::_b_set_cached_2d_tuning(int flags) {
+	pg::Cached2DCache::set_tuning(flags);
 }
 
 // Resets the counters and sets the peak to the current live size.
@@ -2552,6 +2566,9 @@ void VoxelGeneratorGraph::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_texture_mode"), &Self::get_texture_mode);
 
 	ClassDB::bind_method(D_METHOD("compile"), &Self::_b_compile);
+	ClassDB::bind_static_method(
+			"VoxelGeneratorGraph", D_METHOD("set_cached_2d_tuning", "flags"), &Self::_b_set_cached_2d_tuning
+	);
 	ClassDB::bind_static_method(
 			"VoxelGeneratorGraph", D_METHOD("get_cached_2d_stats"), &Self::_b_get_cached_2d_stats
 	);

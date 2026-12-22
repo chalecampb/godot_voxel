@@ -19,6 +19,11 @@ std::atomic<uint64_t> g_peak_bytes{ 0 };
 std::atomic<uint64_t> g_tiles_built{ 0 };
 std::atomic<uint64_t> g_node_evaluations{ 0 };
 std::atomic<uint64_t> g_tiles_per_level[LEVEL_COUNT];
+std::atomic<uint64_t> g_second_stage_runs[LEVEL_COUNT];
+std::atomic<uint64_t> g_second_stage_skips[LEVEL_COUNT];
+std::atomic<uint64_t> g_sparse_accepts{ 0 };
+std::atomic<uint64_t> g_sparse_escalations{ 0 };
+std::atomic<int> g_tuning{ 0 };
 
 void add_live_bytes(size_t bytes) {
 	const uint64_t now = g_live_bytes.fetch_add(bytes) + bytes;
@@ -167,6 +172,20 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 
 	const float ox = float(int64_t(tx) * TILE);
 	const float oz = float(int64_t(tz) * TILE);
+	const int tuning = g_tuning.load();
+	const bool reuse_centres = (tuning & TUNE_REUSE_CENTRES) != 0;
+	const bool adaptive_second_stage = (tuning & TUNE_ADAPTIVE_SECOND_STAGE) != 0;
+	const bool sparse_level_0 = (tuning & TUNE_SPARSE_LEVEL_0) != 0;
+
+	const auto evaluate_points = [&]() {
+		out.resize(xs.size());
+		_evaluator.evaluate(
+				Span<const float>(xs.data(), xs.size()),
+				Span<const float>(zs.data(), zs.size()),
+				Span<float>(out.data(), out.size())
+		);
+		g_node_evaluations.fetch_add(xs.size());
+	};
 
 	// Level 0 lattice
 	int level = 0;
@@ -181,54 +200,126 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 				zs.push_back(oz + float(j));
 			}
 		}
-		out.resize(xs.size());
-		_evaluator.evaluate(
-				Span<const float>(xs.data(), xs.size()),
-				Span<const float>(zs.data(), zs.size()),
-				Span<float>(out.data(), out.size())
-		);
-		g_node_evaluations.fetch_add(xs.size());
+		evaluate_points();
 		coarse = out;
 	}
 
+	// Sparse acceptance of level 0: a stratified set of probes (16 edge midpoints, 4 cell centres). The tile is
+	// accepted when every probe is within half the tolerance; otherwise the full refinement below decides.
+	bool sparse_accepted = false;
+	if (sparse_level_0 && _params.max_level >= 1) {
+		const int n = TILE;
+		const auto c = [&coarse, n](int a, int b) { return coarse[size_t(b) * size_t(n + 1) + size_t(a)]; };
+		xs.clear();
+		zs.clear();
+		for (int q = 0; q < 4; ++q) {
+			for (int p = 0; p < 4; ++p) {
+				if (((p + q) & 1) == 0) {
+					xs.push_back(ox + float(2 * p) + 0.5f);
+					zs.push_back(oz + float(2 * q + 1));
+				} else {
+					xs.push_back(ox + float(2 * p + 1));
+					zs.push_back(oz + float(2 * q) + 0.5f);
+				}
+			}
+		}
+		const int centre_cells[4][2] = { { 2, 2 }, { 5, 2 }, { 2, 5 }, { 5, 5 } };
+		for (int k = 0; k < 4; ++k) {
+			xs.push_back(ox + float(centre_cells[k][0]) + 0.5f);
+			zs.push_back(oz + float(centre_cells[k][1]) + 0.5f);
+		}
+		evaluate_points();
+		const float limit = 0.5f * _params.tolerance;
+		sparse_accepted = true;
+		for (int q = 0; q < 4 && sparse_accepted; ++q) {
+			for (int p = 0; p < 4; ++p) {
+				float predicted;
+				float gx;
+				float gz;
+				if (((p + q) & 1) == 0) {
+					const int a = 2 * p;
+					const int b = 2 * q + 1;
+					predicted = 0.5f * (c(a, b) + c(a + 1, b));
+					gx = c(a + 1, b) - c(a, b);
+					gz = 0.5f * (c(a, b + 1) - c(a, b - 1));
+				} else {
+					const int a = 2 * p + 1;
+					const int b = 2 * q;
+					predicted = 0.5f * (c(a, b) + c(a, b + 1));
+					gx = 0.5f * (c(a + 1, b) - c(a - 1, b));
+					gz = c(a, b + 1) - c(a, b);
+				}
+				const float error = std::abs(out[size_t(q * 4 + p)] - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
+				if (!(error <= limit)) {
+					sparse_accepted = false;
+					break;
+				}
+			}
+		}
+		for (int k = 0; k < 4 && sparse_accepted; ++k) {
+			const int a = centre_cells[k][0];
+			const int b = centre_cells[k][1];
+			const float predicted = 0.25f * (c(a, b) + c(a + 1, b) + c(a, b + 1) + c(a + 1, b + 1));
+			const float gx = 0.5f * (c(a + 1, b) + c(a + 1, b + 1) - c(a, b) - c(a, b + 1));
+			const float gz = 0.5f * (c(a, b + 1) + c(a + 1, b + 1) - c(a, b) - c(a + 1, b));
+			const float error = std::abs(out[size_t(16 + k)] - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
+			if (!(error <= limit)) {
+				sparse_accepted = false;
+			}
+		}
+		if (sparse_accepted) {
+			g_sparse_accepts.fetch_add(1);
+		} else {
+			g_sparse_escalations.fetch_add(1);
+		}
+	}
+
+	// Centres of the cells of the current fine lattice, kept when the second stage evaluated them and the check
+	// failed: the next level needs exactly those positions.
+	StdVector<float> centres;
+	int centres_cells = 0;
+
 	// Refine while the nodes halfway between the current ones are not well predicted by interpolation
-	while (level < _params.max_level) {
+	while (!sparse_accepted && level < _params.max_level) {
 		const int n = TILE << level;
 		const int nf = n * 2;
 		const float hf = 1.f / float(1 << (level + 1));
 		StdVector<float> fine(size_t(nf + 1) * size_t(nf + 1));
+		const bool have_centres = reuse_centres && centres_cells * 2 == nf && !centres.empty();
+		const auto is_reused_centre = [have_centres](int i, int j) { return have_centres && (i & 1) != 0 && (j & 1) != 0; };
 
 		xs.clear();
 		zs.clear();
 		for (int j = 0; j <= nf; ++j) {
 			for (int i = 0; i <= nf; ++i) {
 				if (((i | j) & 1) != 0) {
-					xs.push_back(ox + float(i) * hf);
-					zs.push_back(oz + float(j) * hf);
+					if (is_reused_centre(i, j)) {
+						fine[size_t(j) * size_t(nf + 1) + size_t(i)] = centres[size_t(j >> 1) * size_t(centres_cells) + size_t(i >> 1)];
+					} else {
+						xs.push_back(ox + float(i) * hf);
+						zs.push_back(oz + float(j) * hf);
+					}
 				} else {
 					fine[size_t(j) * size_t(nf + 1) + size_t(i)] = coarse[size_t(j / 2) * size_t(n + 1) + size_t(i / 2)];
 				}
 			}
 		}
-		out.resize(xs.size());
-		_evaluator.evaluate(
-				Span<const float>(xs.data(), xs.size()),
-				Span<const float>(zs.data(), zs.size()),
-				Span<float>(out.data(), out.size())
-		);
-		g_node_evaluations.fetch_add(xs.size());
+		evaluate_points();
 		{
 			size_t k = 0;
 			for (int j = 0; j <= nf; ++j) {
 				for (int i = 0; i <= nf; ++i) {
-					if (((i | j) & 1) != 0) {
+					if (((i | j) & 1) != 0 && !is_reused_centre(i, j)) {
 						fine[size_t(j) * size_t(nf + 1) + size_t(i)] = out[k++];
 					}
 				}
 			}
 		}
+		centres.clear();
+		centres_cells = 0;
 
 		bool accepted = true;
+		float max_error = 0.f;
 		for (int j = 0; j <= nf && accepted; ++j) {
 			for (int i = 0; i <= nf; ++i) {
 				if (((i | j) & 1) == 0) {
@@ -259,43 +350,47 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 					accepted = false;
 					break;
 				}
+				max_error = std::max(max_error, error);
 			}
 		}
 		if (accepted) {
-			// Second stage. Features narrower than the cells can hide from the midpoints of the coarse level, so the
-			// centres of the finer cells are checked against the finer lattice before the level is trusted.
-			const int cells = nf;
-			xs.clear();
-			zs.clear();
-			for (int b = 0; b < cells; ++b) {
-				for (int a = 0; a < cells; ++a) {
-					xs.push_back(ox + (float(a) + 0.5f) * hf);
-					zs.push_back(oz + (float(b) + 0.5f) * hf);
-				}
-			}
-			out.resize(xs.size());
-			_evaluator.evaluate(
-					Span<const float>(xs.data(), xs.size()),
-					Span<const float>(zs.data(), zs.size()),
-					Span<float>(out.data(), out.size())
-			);
-			g_node_evaluations.fetch_add(xs.size());
-			const auto f = [&fine, nf](int a, int b) { return fine[size_t(b) * size_t(nf + 1) + size_t(a)]; };
-			for (int b = 0; b < cells && accepted; ++b) {
-				for (int a = 0; a < cells; ++a) {
-					const float f00 = f(a, b);
-					const float f10 = f(a + 1, b);
-					const float f01 = f(a, b + 1);
-					const float f11 = f(a + 1, b + 1);
-					const float predicted = 0.25f * (f00 + f10 + f01 + f11);
-					const float gx = (f10 + f11 - f00 - f01) / (2.f * hf);
-					const float gz = (f01 + f11 - f00 - f10) / (2.f * hf);
-					const float value = out[size_t(b) * size_t(cells) + size_t(a)];
-					const float error = std::abs(value - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
-					if (!(error <= _params.tolerance)) {
-						accepted = false;
-						break;
+			if (adaptive_second_stage && max_error < 0.25f * _params.tolerance) {
+				g_second_stage_skips[level].fetch_add(1);
+			} else {
+				g_second_stage_runs[level].fetch_add(1);
+				// Second stage. Features narrower than the cells can hide from the midpoints of the coarse level, so
+				// the centres of the finer cells are checked against the finer lattice before the level is trusted.
+				const int cells = nf;
+				xs.clear();
+				zs.clear();
+				for (int b = 0; b < cells; ++b) {
+					for (int a = 0; a < cells; ++a) {
+						xs.push_back(ox + (float(a) + 0.5f) * hf);
+						zs.push_back(oz + (float(b) + 0.5f) * hf);
 					}
+				}
+				evaluate_points();
+				const auto f = [&fine, nf](int a, int b) { return fine[size_t(b) * size_t(nf + 1) + size_t(a)]; };
+				for (int b = 0; b < cells && accepted; ++b) {
+					for (int a = 0; a < cells; ++a) {
+						const float f00 = f(a, b);
+						const float f10 = f(a + 1, b);
+						const float f01 = f(a, b + 1);
+						const float f11 = f(a + 1, b + 1);
+						const float predicted = 0.25f * (f00 + f10 + f01 + f11);
+						const float gx = (f10 + f11 - f00 - f01) / (2.f * hf);
+						const float gz = (f01 + f11 - f00 - f10) / (2.f * hf);
+						const float value = out[size_t(b) * size_t(cells) + size_t(a)];
+						const float error = std::abs(value - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
+						if (!(error <= _params.tolerance)) {
+							accepted = false;
+							break;
+						}
+					}
+				}
+				if (!accepted && reuse_centres) {
+					centres = out;
+					centres_cells = cells;
 				}
 			}
 		}
@@ -580,7 +675,11 @@ Cached2DCache::Stats Cached2DCache::get_global_stats() {
 	s.node_evaluations = g_node_evaluations.load();
 	for (int i = 0; i < LEVEL_COUNT; ++i) {
 		s.tiles_per_level[i] = g_tiles_per_level[i].load();
+		s.second_stage_runs[i] = g_second_stage_runs[i].load();
+		s.second_stage_skips[i] = g_second_stage_skips[i].load();
 	}
+	s.sparse_accepts = g_sparse_accepts.load();
+	s.sparse_escalations = g_sparse_escalations.load();
 	return s;
 }
 
@@ -590,7 +689,15 @@ void Cached2DCache::reset_global_peak() {
 	g_node_evaluations.store(0);
 	for (int i = 0; i < LEVEL_COUNT; ++i) {
 		g_tiles_per_level[i].store(0);
+		g_second_stage_runs[i].store(0);
+		g_second_stage_skips[i].store(0);
 	}
+	g_sparse_accepts.store(0);
+	g_sparse_escalations.store(0);
+}
+
+void Cached2DCache::set_tuning(int flags) {
+	g_tuning.store(flags);
 }
 
 } // namespace zylann::voxel::pg

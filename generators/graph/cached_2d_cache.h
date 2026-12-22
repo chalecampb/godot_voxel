@@ -56,7 +56,15 @@ public:
 		uint64_t tiles_built = 0;
 		uint64_t node_evaluations = 0;
 		uint64_t tiles_per_level[MAX_LEVEL_LIMIT + 1] = {};
+		uint64_t second_stage_runs[MAX_LEVEL_LIMIT + 1] = {};
+		uint64_t second_stage_skips[MAX_LEVEL_LIMIT + 1] = {};
+		uint64_t sparse_accepts = 0;
+		uint64_t sparse_escalations = 0;
 	};
+
+	// Tuning experiments (measurement only)
+	enum Tuning { TUNE_REUSE_CENTRES = 1, TUNE_ADAPTIVE_SECOND_STAGE = 2, TUNE_SPARSE_LEVEL_0 = 4 };
+	static void set_tuning(int flags);
 
 	// Returns an empty string if the parameters are valid, otherwise a message naming the problem.
 	static StdString validate_params(float tolerance, int64_t max_level, int64_t max_memory_mib, int64_t max_cached_lod);
