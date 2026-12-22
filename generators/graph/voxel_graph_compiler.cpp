@@ -7,6 +7,8 @@
 #include "../../util/profiling.h"
 #include "../../util/string/expression_parser.h"
 #include "../../util/string/format.h"
+#include "../../util/godot/core/string.h"
+#include "cached_2d_cache.h"
 #include "node_type_db.h"
 #include "voxel_graph_function.h"
 
@@ -827,19 +829,22 @@ CompilationResult make_cached_2d_error(String message, const uint32_t node_id) {
 
 // Applies the same checks as the Cached2D compile function, for paths that inline the node instead of compiling it.
 CompilationResult validate_cached_2d_node(const ProgramGraph::Node &node, const NodeTypeDB &type_db) {
-	ZN_ASSERT(node.params.size() >= 3);
+	ZN_ASSERT(node.params.size() >= 5);
 	const Ref<VoxelGraphFunction> func = node.params[0];
-	const float spacing = node.params[1].operator float();
-	const int64_t max_tiles = node.params[2].operator int64_t();
 
 	if (func.is_null()) {
 		return make_cached_2d_error("Cached2D: function is null", node.id);
 	}
-	if (!std::isfinite(spacing) || !(spacing > 0.f)) {
-		return make_cached_2d_error("Cached2D: spacing must be a finite number above 0", node.id);
-	}
-	if (max_tiles < 16) {
-		return make_cached_2d_error("Cached2D: max_tiles must be at least 16", node.id);
+	{
+		const StdString problem = Cached2DCache::validate_params(
+				node.params[1].operator float(),
+				node.params[2].operator int64_t(),
+				node.params[3].operator int64_t(),
+				node.params[4].operator int64_t()
+		);
+		if (!problem.empty()) {
+			return make_cached_2d_error(String("Cached2D: ") + godot::to_godot(std::string_view(problem)), node.id);
+		}
 	}
 	if (!has_cached_2d_signature(**func)) {
 		return make_cached_2d_error("Cached2D: the function must have inputs [InputX, InputZ] and exactly one output", node.id);
@@ -1366,7 +1371,7 @@ CompilationResult evaluate_single_node(
 		Span<const uint8_t> params_s = Runtime::read_params(program_s, pc);
 
 		pg::Runtime::ProcessBufferContext ctx(
-				to_span(input_indices), to_span(output_indices), params_s, to_span(buffers), false
+				to_span(input_indices), to_span(output_indices), params_s, to_span(buffers), false, 0
 		);
 		node_type.process_buffer_func(ctx);
 	}

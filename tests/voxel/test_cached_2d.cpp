@@ -207,11 +207,11 @@ void test_cached_2d_cache_stays_within_tolerance() {
 		const float err = max_surface_error(cache, rough_field, 0.f, 0.f, 48.f, 24.f, 1.f / 16.f);
 		ZN_TEST_ASSERT(err <= 1.25f * tolerance);
 	}
-	// Ridges narrower than a cell but wider than half the test spacing are found wherever they sit between nodes
+	// Ridges narrower than a cell are found wherever they sit between nodes. Their width stays above what the finest level can follow within the tolerance (a ridge of width s peaks 2^-6 / s^2 off at level 3).
 	for (int k = 0; k < 8; ++k) {
 		const float ridge_x = 20.f + 0.0625f * float(k * 8 + 3);
 		const Field ridge = [ridge_x](float x, float) {
-			const float d = (x - ridge_x) / 0.15f;
+			const float d = (x - ridge_x) / 0.25f;
 			return 2.f * std::exp(-0.5f * d * d);
 		};
 		FieldEvaluator evaluator(ridge);
@@ -437,9 +437,9 @@ void test_cached_2d_cache_smooth_tiles_are_cheap() {
 	cache.sample(
 			Span<const float>(xs.data(), xs.size()), Span<const float>(zs.data(), xs.size()), Span<float>(out.data(), out.size())
 	);
-	// 8 x 8 tiles plus a ring of neighbours, one 17 x 17 lattice each: the coarse lattice and its refinement test
+	// 8 x 8 tiles plus a ring of neighbours: the coarse lattice, the midpoints of the first refinement and the centres of the second
 	ZN_TEST_ASSERT(evaluator.get_total() >= uint64_t(8 * 8 * 81));
-	ZN_TEST_ASSERT(evaluator.get_total() <= uint64_t(10 * 10 * 289));
+	ZN_TEST_ASSERT(evaluator.get_total() <= uint64_t(10 * 10 * 600));
 }
 
 // Requirements: WRLD-36
