@@ -132,6 +132,8 @@ public:
 #ifdef VOXEL_ENABLE_GPU
 	void set_generator_use_gpu(const bool enabled);
 	bool get_generator_use_gpu() const;
+	void set_generator_gpu_min_lod(const int lod_index);
+	int get_generator_gpu_min_lod() const;
 #endif
 
 	void set_cache_generated_blocks(bool enabled);

@@ -2831,6 +2831,15 @@ bool VoxelLodTerrain::get_generator_use_gpu() const {
 	return _update_data->settings.generator_use_gpu;
 }
 
+// STUB (tests first)
+void VoxelLodTerrain::set_generator_gpu_min_lod(const int lod_index) {
+	ZN_UNUSED(lod_index);
+}
+
+int VoxelLodTerrain::get_generator_gpu_min_lod() const {
+	return 0;
+}
+
 #endif
 
 void VoxelLodTerrain::set_cache_generated_blocks(const bool enabled) {
@@ -3889,6 +3898,8 @@ void VoxelLodTerrain::_bind_methods() {
 #ifdef VOXEL_ENABLE_GPU
 	ClassDB::bind_method(D_METHOD("set_generator_use_gpu", "enabled"), &Self::set_generator_use_gpu);
 	ClassDB::bind_method(D_METHOD("get_generator_use_gpu"), &Self::get_generator_use_gpu);
+	ClassDB::bind_method(D_METHOD("set_generator_gpu_min_lod", "lod_index"), &Self::set_generator_gpu_min_lod);
+	ClassDB::bind_method(D_METHOD("get_generator_gpu_min_lod"), &Self::get_generator_gpu_min_lod);
 #endif
 
 	ClassDB::bind_method(D_METHOD("set_streaming_system", "system"), &Self::set_streaming_system);
@@ -4048,6 +4059,11 @@ void VoxelLodTerrain::_bind_methods() {
 	);
 #ifdef VOXEL_ENABLE_GPU
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_gpu_generation"), "set_generator_use_gpu", "get_generator_use_gpu");
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "gpu_generation_min_lod", PROPERTY_HINT_RANGE, "0,24,1"),
+			"set_generator_gpu_min_lod",
+			"get_generator_gpu_min_lod"
+	);
 #endif
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "streaming_system", PROPERTY_HINT_ENUM, "Octree (legacy),Clipbox"),
