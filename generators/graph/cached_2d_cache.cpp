@@ -176,6 +176,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 	const bool reuse_centres = (tuning & TUNE_REUSE_CENTRES) != 0;
 	const bool adaptive_second_stage = (tuning & TUNE_ADAPTIVE_SECOND_STAGE) != 0;
 	const bool sparse_level_0 = (tuning & TUNE_SPARSE_LEVEL_0) != 0;
+	const bool sparse_all_levels = (tuning & TUNE_SPARSE_ALL_LEVELS) != 0;
 	const bool striped_finest_second_stage = (tuning & TUNE_STRIPED_FINEST_SECOND_STAGE) != 0;
 
 	const auto evaluate_points = [&]() {
@@ -205,37 +206,38 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 		coarse = out;
 	}
 
-	// Sparse acceptance of level 0: a stratified set of probes (16 edge midpoints, 4 cell centres). The tile is
-	// accepted when every probe is within half the tolerance; otherwise the full refinement below decides.
-	bool sparse_accepted = false;
-	if (sparse_level_0 && _params.max_level >= 1) {
-		const int n = TILE;
+	// Sparse acceptance: a stratified set of probes on the current lattice (edge midpoints on a stride-2 grid and cell
+	// centres on a stride-4 grid). The level is accepted when every probe is within half the tolerance; otherwise the
+	// full refinement decides.
+	const auto sparse_check = [&](int at_level, const StdVector<float> &lattice) -> bool {
+		const int n = TILE << at_level;
 		const int half_n = n / 2;
-		const auto c = [&coarse, n](int a, int b) { return coarse[size_t(b) * size_t(n + 1) + size_t(a)]; };
+		const int centres_per_side = n / 4;
+		const auto c = [&lattice, n](int a, int b) { return lattice[size_t(b) * size_t(n + 1) + size_t(a)]; };
+		const float h = 1.f / float(1 << at_level);
 		xs.clear();
 		zs.clear();
 		for (int q = 0; q < half_n; ++q) {
 			for (int p = 0; p < half_n; ++p) {
 				if (((p + q) & 1) == 0) {
-					xs.push_back(ox + float(2 * p) + 0.5f);
-					zs.push_back(oz + float(2 * q + 1));
+					xs.push_back(ox + (float(2 * p) + 0.5f) * h);
+					zs.push_back(oz + float(2 * q + 1) * h);
 				} else {
-					xs.push_back(ox + float(2 * p + 1));
-					zs.push_back(oz + float(2 * q) + 0.5f);
+					xs.push_back(ox + float(2 * p + 1) * h);
+					zs.push_back(oz + (float(2 * q) + 0.5f) * h);
 				}
 			}
 		}
-		const int c_lo = n * 2 / 8;
-		const int c_hi = n * 5 / 8;
-		const int centre_cells[4][2] = { { c_lo, c_lo }, { c_hi, c_lo }, { c_lo, c_hi }, { c_hi, c_hi } };
-		for (int k = 0; k < 4; ++k) {
-			xs.push_back(ox + float(centre_cells[k][0]) + 0.5f);
-			zs.push_back(oz + float(centre_cells[k][1]) + 0.5f);
+		for (int q = 0; q < centres_per_side; ++q) {
+			for (int p = 0; p < centres_per_side; ++p) {
+				xs.push_back(ox + (float(4 * p + 2) + 0.5f) * h);
+				zs.push_back(oz + (float(4 * q + 2) + 0.5f) * h);
+			}
 		}
 		evaluate_points();
 		const float limit = 0.5f * _params.tolerance;
-		sparse_accepted = true;
-		for (int q = 0; q < half_n && sparse_accepted; ++q) {
+		bool ok = true;
+		for (int q = 0; q < half_n && ok; ++q) {
 			for (int p = 0; p < half_n; ++p) {
 				float predicted;
 				float gx;
@@ -244,38 +246,47 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 					const int a = 2 * p;
 					const int b = 2 * q + 1;
 					predicted = 0.5f * (c(a, b) + c(a + 1, b));
-					gx = c(a + 1, b) - c(a, b);
-					gz = 0.5f * (c(a, b + 1) - c(a, b - 1));
+					gx = (c(a + 1, b) - c(a, b)) / h;
+					gz = 0.5f * (c(a, b + 1) - c(a, b - 1)) / h;
 				} else {
 					const int a = 2 * p + 1;
 					const int b = 2 * q;
 					predicted = 0.5f * (c(a, b) + c(a, b + 1));
-					gx = 0.5f * (c(a + 1, b) - c(a - 1, b));
-					gz = c(a, b + 1) - c(a, b);
+					gx = 0.5f * (c(a + 1, b) - c(a - 1, b)) / h;
+					gz = (c(a, b + 1) - c(a, b)) / h;
 				}
 				const float error = std::abs(out[size_t(q * half_n + p)] - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
 				if (!(error <= limit)) {
-					sparse_accepted = false;
+					ok = false;
 					break;
 				}
 			}
 		}
-		for (int k = 0; k < 4 && sparse_accepted; ++k) {
-			const int a = centre_cells[k][0];
-			const int b = centre_cells[k][1];
-			const float predicted = 0.25f * (c(a, b) + c(a + 1, b) + c(a, b + 1) + c(a + 1, b + 1));
-			const float gx = 0.5f * (c(a + 1, b) + c(a + 1, b + 1) - c(a, b) - c(a, b + 1));
-			const float gz = 0.5f * (c(a, b + 1) + c(a + 1, b + 1) - c(a, b) - c(a + 1, b));
-			const float error = std::abs(out[size_t(half_n * half_n + k)] - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
-			if (!(error <= limit)) {
-				sparse_accepted = false;
+		for (int q = 0; q < centres_per_side && ok; ++q) {
+			for (int p = 0; p < centres_per_side; ++p) {
+				const int a = 4 * p + 2;
+				const int b = 4 * q + 2;
+				const float predicted = 0.25f * (c(a, b) + c(a + 1, b) + c(a, b + 1) + c(a + 1, b + 1));
+				const float gx = 0.5f * (c(a + 1, b) + c(a + 1, b + 1) - c(a, b) - c(a, b + 1)) / h;
+				const float gz = 0.5f * (c(a, b + 1) + c(a + 1, b + 1) - c(a, b) - c(a + 1, b)) / h;
+				const float error = std::abs(out[size_t(half_n * half_n + q * centres_per_side + p)] - predicted) /
+						std::sqrt(1.f + gx * gx + gz * gz);
+				if (!(error <= limit)) {
+					ok = false;
+					break;
+				}
 			}
 		}
-		if (sparse_accepted) {
+		if (ok) {
 			g_sparse_accepts.fetch_add(1);
 		} else {
 			g_sparse_escalations.fetch_add(1);
 		}
+		return ok;
+	};
+	bool sparse_accepted = false;
+	if (sparse_level_0 && _params.max_level >= 1) {
+		sparse_accepted = sparse_check(0, coarse);
 	}
 
 	// Centres of the cells of the current fine lattice, kept when the second stage evaluated them and the check
@@ -285,6 +296,10 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 
 	// Refine while the nodes halfway between the current ones are not well predicted by interpolation
 	while (!sparse_accepted && level < _params.max_level) {
+		if (level > 0 && sparse_all_levels && sparse_check(level, coarse)) {
+			sparse_accepted = true;
+			break;
+		}
 		const int n = TILE << level;
 		const int nf = n * 2;
 		const float hf = 1.f / float(1 << (level + 1));
