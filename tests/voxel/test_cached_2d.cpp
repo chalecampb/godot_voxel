@@ -206,6 +206,25 @@ void test_cached_2d_cache_finest_level_halves_the_error_at_a_step() {
 }
 
 // Requirements: WRLD-36
+void test_cached_2d_cache_global_stats_count_tiles() {
+	FieldEvaluator evaluator(plane_field);
+	Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+	Cached2DCache::reset_global_peak();
+	const Cached2DCache::Stats before = Cached2DCache::get_global_stats();
+	ZN_TEST_ASSERT(before.tiles_built == 0);
+	ZN_TEST_ASSERT(before.node_evaluations == 0);
+	const uint64_t live_before = before.live_bytes;
+	sample_one(cache, 4.f, 4.f);
+	const Cached2DCache::Stats after = Cached2DCache::get_global_stats();
+	// One stitched tile needs its own raw tile and the raw tiles of its four neighbours
+	ZN_TEST_ASSERT(after.tiles_built == 5);
+	ZN_TEST_ASSERT(after.tiles_per_level[0] == 5);
+	ZN_TEST_ASSERT(after.node_evaluations >= 5 * 81);
+	ZN_TEST_ASSERT(after.live_bytes > live_before);
+	ZN_TEST_ASSERT(after.peak_bytes >= after.live_bytes);
+}
+
+// Requirements: WRLD-36
 void test_cached_2d_cache_exact_at_whole_metres() {
 	FieldEvaluator evaluator(rough_field);
 	Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));

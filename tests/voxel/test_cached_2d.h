@@ -5,6 +5,7 @@ namespace zylann::voxel::tests {
 
 void test_cached_2d_cache_levels_follow_the_function();
 void test_cached_2d_cache_finest_level_halves_the_error_at_a_step();
+void test_cached_2d_cache_global_stats_count_tiles();
 void test_cached_2d_cache_exact_at_whole_metres();
 void test_cached_2d_cache_stays_within_tolerance();
 void test_cached_2d_cache_tile_edges_are_continuous();
