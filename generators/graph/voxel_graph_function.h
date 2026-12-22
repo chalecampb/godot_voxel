@@ -98,6 +98,8 @@ public:
 		NODE_RELAY,
 		NODE_SPOTS_2D,
 		NODE_SPOTS_3D,
+		// Evaluates a 2D function through a lazily filled lattice cache (WRLD-36)
+		NODE_CACHED_2D,
 
 	// Optional features down (to avoid diffs in docs when building both versions)
 	// Keep in mind this enum's values should not be used in persistent context (saves)
