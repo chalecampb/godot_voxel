@@ -78,10 +78,12 @@ struct VoxelLodTerrainUpdateData {
 		bool collision_enabled = true;
 		bool detail_textures_use_gpu = false;
 		bool generator_use_gpu = false;
-		// STUB (tests first): LOD routing is not implemented yet
+		// When GPU generation is enabled, blocks of LODs below this index are generated on the CPU instead.
 		uint8_t generator_gpu_min_lod = 0;
-		bool should_generate_on_gpu(unsigned int lod_index) const {
-			return generator_use_gpu;
+
+		// Decides which generator task a block uses. Depends only on the LOD of the block.
+		bool should_generate_on_gpu(const unsigned int lod_index) const {
+			return generator_use_gpu && lod_index >= generator_gpu_min_lod;
 		}
 		uint8_t detail_texture_generator_override_begin_lod_index = 0;
 		unsigned int mesh_block_size_po2 = 4;

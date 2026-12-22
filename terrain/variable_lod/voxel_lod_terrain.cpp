@@ -2831,11 +2831,13 @@ bool VoxelLodTerrain::get_generator_use_gpu() const {
 	return _update_data->settings.generator_use_gpu;
 }
 
-// STUB (tests first)
-void VoxelLodTerrain::set_generator_gpu_min_lod(const int) {}
+void VoxelLodTerrain::set_generator_gpu_min_lod(const int lod_index) {
+	_update_data->settings.generator_gpu_min_lod =
+			static_cast<uint8_t>(math::clamp(lod_index, 0, int(constants::MAX_LOD)));
+}
 
 int VoxelLodTerrain::get_generator_gpu_min_lod() const {
-	return 0;
+	return _update_data->settings.generator_gpu_min_lod;
 }
 
 #endif
