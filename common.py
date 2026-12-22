@@ -205,6 +205,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_instancer_exclusion.cpp",
             "tests/voxel/test_instancer_query_transforms.cpp",
             "tests/voxel/test_multimesh_instance_decode.cpp",
+            "tests/voxel/test_gpu_generation_min_lod.cpp",
             "tests/voxel/test_octree.cpp",
             "tests/voxel/test_raycast.cpp",
             "tests/voxel/test_region_file.cpp",
