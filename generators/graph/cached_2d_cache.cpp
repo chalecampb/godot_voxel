@@ -210,11 +210,12 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 	bool sparse_accepted = false;
 	if (sparse_level_0 && _params.max_level >= 1) {
 		const int n = TILE;
+		const int half_n = n / 2;
 		const auto c = [&coarse, n](int a, int b) { return coarse[size_t(b) * size_t(n + 1) + size_t(a)]; };
 		xs.clear();
 		zs.clear();
-		for (int q = 0; q < 4; ++q) {
-			for (int p = 0; p < 4; ++p) {
+		for (int q = 0; q < half_n; ++q) {
+			for (int p = 0; p < half_n; ++p) {
 				if (((p + q) & 1) == 0) {
 					xs.push_back(ox + float(2 * p) + 0.5f);
 					zs.push_back(oz + float(2 * q + 1));
@@ -224,7 +225,9 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 				}
 			}
 		}
-		const int centre_cells[4][2] = { { 2, 2 }, { 5, 2 }, { 2, 5 }, { 5, 5 } };
+		const int c_lo = n * 2 / 8;
+		const int c_hi = n * 5 / 8;
+		const int centre_cells[4][2] = { { c_lo, c_lo }, { c_hi, c_lo }, { c_lo, c_hi }, { c_hi, c_hi } };
 		for (int k = 0; k < 4; ++k) {
 			xs.push_back(ox + float(centre_cells[k][0]) + 0.5f);
 			zs.push_back(oz + float(centre_cells[k][1]) + 0.5f);
@@ -232,8 +235,8 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 		evaluate_points();
 		const float limit = 0.5f * _params.tolerance;
 		sparse_accepted = true;
-		for (int q = 0; q < 4 && sparse_accepted; ++q) {
-			for (int p = 0; p < 4; ++p) {
+		for (int q = 0; q < half_n && sparse_accepted; ++q) {
+			for (int p = 0; p < half_n; ++p) {
 				float predicted;
 				float gx;
 				float gz;
@@ -250,7 +253,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 					gx = 0.5f * (c(a + 1, b) - c(a - 1, b));
 					gz = c(a, b + 1) - c(a, b);
 				}
-				const float error = std::abs(out[size_t(q * 4 + p)] - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
+				const float error = std::abs(out[size_t(q * half_n + p)] - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
 				if (!(error <= limit)) {
 					sparse_accepted = false;
 					break;
@@ -263,7 +266,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 			const float predicted = 0.25f * (c(a, b) + c(a + 1, b) + c(a, b + 1) + c(a + 1, b + 1));
 			const float gx = 0.5f * (c(a + 1, b) + c(a + 1, b + 1) - c(a, b) - c(a, b + 1));
 			const float gz = 0.5f * (c(a, b + 1) + c(a + 1, b + 1) - c(a, b) - c(a + 1, b));
-			const float error = std::abs(out[size_t(16 + k)] - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
+			const float error = std::abs(out[size_t(half_n * half_n + k)] - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
 			if (!(error <= limit)) {
 				sparse_accepted = false;
 			}

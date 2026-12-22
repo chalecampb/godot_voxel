@@ -24,11 +24,11 @@ namespace zylann::voxel::pg {
 // depend on cache contents, eviction, threads or the order of queries.
 class Cached2DCache {
 public:
-	static constexpr int TILE_SIZE = 8;
+	static constexpr int TILE_SIZE = 4;
 	static constexpr int MAX_LEVEL_LIMIT = 4;
 	static constexpr int SHARDS = 16;
 	// Range queries over more tiles than this are refused, so the caller analyses the function instead.
-	static constexpr int MAX_RANGE_TILES = 64;
+	static constexpr int MAX_RANGE_TILES = 256;
 	// Lookup coordinates are clamped to this magnitude. It also maps NaN to a finite value.
 	static constexpr float COORDINATE_LIMIT = 8388608.f;
 
