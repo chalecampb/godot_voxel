@@ -4,6 +4,7 @@
 #include "../../storage/voxel_buffer.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/math/interval.h"
+#include "../../util/thread/mutex.h"
 #include "../../util/testing/test_macros.h"
 #include <algorithm>
 #include <atomic>
@@ -28,8 +29,11 @@ public:
 	void evaluate(Span<const float> x, Span<const float> z, Span<float> out) const override {
 		for (size_t i = 0; i < x.size(); ++i) {
 			out[i] = _field(x[i], z[i]);
-			if (x[i] > _watch_x0 && x[i] < _watch_x0 + 8.f && z[i] > _watch_z0 && z[i] < _watch_z0 + 8.f) {
+			const float tile = float(Cached2DCache::TILE_SIZE);
+			if (x[i] > _watch_x0 && x[i] < _watch_x0 + tile && z[i] > _watch_z0 && z[i] < _watch_z0 + tile) {
 				_watched.fetch_add(1);
+				MutexLock lock(_positions_mutex);
+				_watched_positions.push_back(std::make_pair(x[i], z[i]));
 			}
 		}
 		_total.fetch_add(x.size());
@@ -49,12 +53,22 @@ public:
 		return _watched.load();
 	}
 
+	// Number of different positions evaluated strictly inside the watched tile
+	uint64_t get_watched_distinct() const {
+		MutexLock lock(_positions_mutex);
+		StdVector<std::pair<float, float>> copy = _watched_positions;
+		std::sort(copy.begin(), copy.end());
+		return uint64_t(std::unique(copy.begin(), copy.end()) - copy.begin());
+	}
+
 private:
 	Field _field;
 	float _watch_x0 = 1e30f;
 	float _watch_z0 = 1e30f;
 	mutable std::atomic<uint64_t> _total{ 0 };
 	mutable std::atomic<uint64_t> _watched{ 0 };
+	mutable Mutex _positions_mutex;
+	mutable StdVector<std::pair<float, float>> _watched_positions;
 };
 
 Cached2DCache::Params make_params(float tolerance, int max_level, size_t max_bytes) {
@@ -219,9 +233,29 @@ void test_cached_2d_cache_global_stats_count_tiles() {
 	// One stitched tile needs its own raw tile and the raw tiles of its four neighbours
 	ZN_TEST_ASSERT(after.tiles_built == 5);
 	ZN_TEST_ASSERT(after.tiles_per_level[0] == 5);
-	ZN_TEST_ASSERT(after.node_evaluations >= 5 * 81);
+	// A smooth tile costs its 5 x 5 lattice plus the 9 x 9 refinement check, and the second stage is skipped
+	ZN_TEST_ASSERT(after.node_evaluations == 5 * 81);
+	ZN_TEST_ASSERT(after.second_stage_runs[0] == 0);
+	ZN_TEST_ASSERT(after.second_stage_skips[0] == 5);
 	ZN_TEST_ASSERT(after.live_bytes > live_before);
 	ZN_TEST_ASSERT(after.peak_bytes >= after.live_bytes);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_never_evaluates_a_position_twice_in_a_tile() {
+	int deepest = 0;
+	for (int tx = 1; tx < 14; ++tx) {
+		FieldEvaluator evaluator(rough_field);
+		const float x0 = float(tx * Cached2DCache::TILE_SIZE);
+		const float z0 = float(2 * Cached2DCache::TILE_SIZE);
+		evaluator.watch_tile(x0, z0);
+		Cached2DCache cache(evaluator, make_params(0.02f, 4, BIG_BUDGET));
+		sample_one(cache, x0 + 1.3f, z0 + 1.7f);
+		deepest = std::max(deepest, cache.get_level_at(x0 + 1.3f, z0 + 1.7f));
+		ZN_TEST_ASSERT(evaluator.get_watched() == evaluator.get_watched_distinct());
+	}
+	// The check only means something if some tile was refined beyond the first levels
+	ZN_TEST_ASSERT(deepest >= 2);
 }
 
 // Requirements: WRLD-36

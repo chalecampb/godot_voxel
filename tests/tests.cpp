@@ -83,7 +83,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_cached_2d_cache_levels_follow_the_function);
 	VOXEL_TEST(test_cached_2d_cache_finest_level_halves_the_error_at_a_step);
 	VOXEL_TEST(test_cached_2d_cache_global_stats_count_tiles);
-	VOXEL_TEST(test_cached_2d_cache_exact_at_whole_metres);
+	VOXEL_TEST(test_cached_2d_cache_never_evaluates_a_position_twice_in_a_tile);
+VOXEL_TEST(test_cached_2d_cache_exact_at_whole_metres);
 	VOXEL_TEST(test_cached_2d_cache_stays_within_tolerance);
 	VOXEL_TEST(test_cached_2d_cache_tile_edges_are_continuous);
 	VOXEL_TEST(test_cached_2d_cache_is_deterministic);

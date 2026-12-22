@@ -58,8 +58,6 @@ public:
 		uint64_t tiles_per_level[MAX_LEVEL_LIMIT + 1] = {};
 		uint64_t second_stage_runs[MAX_LEVEL_LIMIT + 1] = {};
 		uint64_t second_stage_skips[MAX_LEVEL_LIMIT + 1] = {};
-		uint64_t sparse_accepts = 0;
-		uint64_t sparse_escalations = 0;
 	};
 
 

@@ -2483,8 +2483,6 @@ Dictionary VoxelGeneratorGraph::_b_get_cached_2d_stats() {
 	}
 	d["second_stage_runs"] = runs;
 	d["second_stage_skips"] = skips;
-	d["sparse_accepts"] = static_cast<int64_t>(stats.sparse_accepts);
-	d["sparse_escalations"] = static_cast<int64_t>(stats.sparse_escalations);
 	return d;
 }
 
