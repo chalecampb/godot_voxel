@@ -176,6 +176,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 	const bool reuse_centres = (tuning & TUNE_REUSE_CENTRES) != 0;
 	const bool adaptive_second_stage = (tuning & TUNE_ADAPTIVE_SECOND_STAGE) != 0;
 	const bool sparse_level_0 = (tuning & TUNE_SPARSE_LEVEL_0) != 0;
+	const bool striped_finest_second_stage = (tuning & TUNE_STRIPED_FINEST_SECOND_STAGE) != 0;
 
 	const auto evaluate_points = [&]() {
 		out.resize(xs.size());
@@ -361,15 +362,22 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 				// Second stage. Features narrower than the cells can hide from the midpoints of the coarse level, so
 				// the centres of the finer cells are checked against the finer lattice before the level is trusted.
 				const int cells = nf;
+				// At the finest lattice the cells are 1/16 m wide, so a diagonal stripe of a quarter of the cells
+				// still crosses every feature wider than four cells in both directions.
+				const bool stripe = striped_finest_second_stage && level + 1 >= _params.max_level;
 				xs.clear();
 				zs.clear();
 				for (int b = 0; b < cells; ++b) {
 					for (int a = 0; a < cells; ++a) {
+						if (stripe && ((a - b) & 3) != 0) {
+							continue;
+						}
 						xs.push_back(ox + (float(a) + 0.5f) * hf);
 						zs.push_back(oz + (float(b) + 0.5f) * hf);
 					}
 				}
 				evaluate_points();
+				size_t next_probe = 0;
 				const auto f = [&fine, nf](int a, int b) { return fine[size_t(b) * size_t(nf + 1) + size_t(a)]; };
 				for (int b = 0; b < cells && accepted; ++b) {
 					for (int a = 0; a < cells; ++a) {
@@ -380,7 +388,10 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 						const float predicted = 0.25f * (f00 + f10 + f01 + f11);
 						const float gx = (f10 + f11 - f00 - f01) / (2.f * hf);
 						const float gz = (f01 + f11 - f00 - f10) / (2.f * hf);
-						const float value = out[size_t(b) * size_t(cells) + size_t(a)];
+						if (stripe && ((a - b) & 3) != 0) {
+							continue;
+						}
+						const float value = out[next_probe++];
 						const float error = std::abs(value - predicted) / std::sqrt(1.f + gx * gx + gz * gz);
 						if (!(error <= _params.tolerance)) {
 							accepted = false;
@@ -388,7 +399,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 						}
 					}
 				}
-				if (!accepted && reuse_centres) {
+				if (!accepted && reuse_centres && !stripe) {
 					centres = out;
 					centres_cells = cells;
 				}

@@ -63,7 +63,7 @@ public:
 	};
 
 	// Tuning experiments (measurement only)
-	enum Tuning { TUNE_REUSE_CENTRES = 1, TUNE_ADAPTIVE_SECOND_STAGE = 2, TUNE_SPARSE_LEVEL_0 = 4 };
+	enum Tuning { TUNE_REUSE_CENTRES = 1, TUNE_ADAPTIVE_SECOND_STAGE = 2, TUNE_SPARSE_LEVEL_0 = 4, TUNE_STRIPED_FINEST_SECOND_STAGE = 8 };
 	static void set_tuning(int flags);
 
 	// Returns an empty string if the parameters are valid, otherwise a message naming the problem.
