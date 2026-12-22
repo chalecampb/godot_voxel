@@ -20,10 +20,12 @@
 		<input name="z" default_value="0"/>
 		<output name="out"/>
 		<parameter name="function" type="Object" default_value="null"/>
-		<parameter name="spacing" type="float" default_value="0.5"/>
-		<parameter name="max_tiles" type="int" default_value="65536"/>
+		<parameter name="tolerance" type="float" default_value="0.07"/>
+		<parameter name="max_level" type="int" default_value="4"/>
+		<parameter name="max_memory_mib" type="int" default_value="256"/>
+		<parameter name="max_cached_lod" type="int" default_value="1"/>
 		<description>
-			Evaluates a 2D [VoxelGraphFunction] with inputs [code]InputX[/code] and [code]InputZ[/code] and one output, through a cache of its values on a lattice of nodes spaced by [code]spacing[/code]. Positions between nodes are interpolated bilinearly. Nodes are computed when first needed and kept in a bounded least-recently-used cache of [code]max_tiles[/code] tiles of 8x8 nodes. Use it when the same 2D function is sampled many times, such as heightmaps reused across a column of blocks. The function may only use [code]InputX[/code] and [code]InputZ[/code], and cannot contain another Cached2D node. In shaders, the function is inlined and evaluated exactly at every position, so shader results can differ slightly from the interpolated CPU values.
+			Evaluates a 2D [VoxelGraphFunction] with inputs [code]InputX[/code] and [code]InputZ[/code] and one output, through a cache of its values. The plane is cut into 4 m tiles aligned to the world. Each tile keeps the function on a lattice of 1, 1/2, 1/4, 1/8 or 1/16 m spacing (up to [code]max_level[/code]), as coarse as keeps the interpolated surface within [code]tolerance[/code] metres of the function, measured perpendicular to the surface. Positions between nodes are interpolated bilinearly, and tiles are stitched so the result is continuous across tile edges. Tiles are computed when first needed and kept in a least-recently-used cache limited to [code]max_memory_mib[/code] MiB. The result at a position depends only on the function and the parameters, not on cache contents or thread timing. Blocks generated at a level of detail above [code]max_cached_lod[/code] evaluate the function exactly. The function may only use [code]InputX[/code] and [code]InputZ[/code], and cannot contain another Cached2D node. In shaders, the function is inlined and evaluated exactly at every position, so shader results can differ slightly from the interpolated CPU values.
 		</description>
 	</node>
 	<node name="Clamp" category="Math">
