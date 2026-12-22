@@ -1,4 +1,5 @@
 #include "voxel_generator_graph.h"
+#include "cached_2d_cache.h"
 #include "../../constants/voxel_string_names.h"
 #include "../../storage/mixel4.h"
 #include "../../storage/voxel_buffer.h"
@@ -734,6 +735,7 @@ VoxelGenerator::Result VoxelGeneratorGraph::generate_block(VoxelGenerator::Voxel
 	const unsigned int slice_buffer_size = section_size.x * section_size.z;
 	pg::Runtime &runtime = runtime_ptr->runtime;
 	runtime.prepare_state(cache.state, slice_buffer_size, false);
+	cache.state.set_lod(input.lod);
 
 	cache.x_cache.resize(slice_buffer_size);
 	cache.y_cache.resize(slice_buffer_size);
@@ -1032,6 +1034,7 @@ bool VoxelGeneratorGraph::generate_broad_block(VoxelGenerator::VoxelQueryData in
 	// Slice is on the Y axis
 	pg::Runtime &runtime = runtime_ptr->runtime;
 	runtime.prepare_state(cache.state, 1, false);
+	cache.state.set_lod(input.lod);
 
 	const float air_sdf = _debug_clipped_blocks ? constants::SDF_FAR_INSIDE : constants::SDF_FAR_OUTSIDE;
 	const float matter_sdf = _debug_clipped_blocks ? constants::SDF_FAR_OUTSIDE : constants::SDF_FAR_INSIDE;
@@ -2723,6 +2726,37 @@ float VoxelGeneratorGraph::_b_generate_single(Vector3 pos) {
 	return generate_single(math::floor_to_int(pos), VoxelBuffer::CHANNEL_SDF).f;
 }
 
+// Counters of every Cached2D node in the process, for measurement: live and peak tile bytes, tiles built (total and per
+// lattice level) and function evaluations made to build them.
+Dictionary VoxelGeneratorGraph::_b_get_cached_2d_stats() {
+	const pg::Cached2DCache::Stats stats = pg::Cached2DCache::get_global_stats();
+	Dictionary d;
+	d["live_bytes"] = static_cast<int64_t>(stats.live_bytes);
+	d["peak_bytes"] = static_cast<int64_t>(stats.peak_bytes);
+	d["tiles_built"] = static_cast<int64_t>(stats.tiles_built);
+	d["node_evaluations"] = static_cast<int64_t>(stats.node_evaluations);
+	Array per_level;
+	for (unsigned int i = 0; i <= pg::Cached2DCache::MAX_LEVEL_LIMIT; ++i) {
+		per_level.push_back(static_cast<int64_t>(stats.tiles_per_level[i]));
+	}
+	d["tiles_per_level"] = per_level;
+	Array runs;
+	Array skips;
+	for (unsigned int i = 0; i <= pg::Cached2DCache::MAX_LEVEL_LIMIT; ++i) {
+		runs.push_back(static_cast<int64_t>(stats.second_stage_runs[i]));
+		skips.push_back(static_cast<int64_t>(stats.second_stage_skips[i]));
+	}
+	d["second_stage_runs"] = runs;
+	d["second_stage_skips"] = skips;
+	return d;
+}
+
+
+// Resets the counters and sets the peak to the current live size.
+void VoxelGeneratorGraph::_b_reset_cached_2d_stats() {
+	pg::Cached2DCache::reset_global_peak();
+}
+
 Vector2 VoxelGeneratorGraph::_b_debug_analyze_range(Vector3 min_pos, Vector3 max_pos) const {
 	ERR_FAIL_COND_V(min_pos.x > max_pos.x, Vector2());
 	ERR_FAIL_COND_V(min_pos.y > max_pos.y, Vector2());
@@ -2793,6 +2827,12 @@ void VoxelGeneratorGraph::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_texture_mode"), &Self::get_texture_mode);
 
 	ClassDB::bind_method(D_METHOD("compile"), &Self::_b_compile);
+	ClassDB::bind_static_method(
+			"VoxelGeneratorGraph", D_METHOD("get_cached_2d_stats"), &Self::_b_get_cached_2d_stats
+	);
+	ClassDB::bind_static_method(
+			"VoxelGeneratorGraph", D_METHOD("reset_cached_2d_stats"), &Self::_b_reset_cached_2d_stats
+	);
 
 	// ClassDB::bind_method(D_METHOD("generate_single"), &Self::_b_generate_single);
 	ClassDB::bind_method(D_METHOD("debug_analyze_range", "min_pos", "max_pos"), &Self::_b_debug_analyze_range);

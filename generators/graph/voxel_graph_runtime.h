@@ -151,6 +151,16 @@ public:
 			return buffer_size;
 		}
 
+		// Level of detail the program is being run for. Only nodes that trade precision for speed (Cached2D) look at it.
+		// Reset to 0 by `prepare_state`, so code that doesn't set it gets the full-resolution behavior.
+		inline unsigned int get_lod() const {
+			return lod;
+		}
+
+		inline void set_lod(unsigned int p_lod) {
+			lod = p_lod;
+		}
+
 		void clear() {
 			buffer_size = 0;
 			// buffer_capacity = 0;
@@ -189,6 +199,7 @@ public:
 
 		unsigned int buffer_size = 0;
 		unsigned int buffer_capacity = 0;
+		unsigned int lod = 0;
 	};
 
 	struct InputInfo {
@@ -302,9 +313,14 @@ public:
 		inline _ProcessContext(
 				const Span<const uint16_t> inputs,
 				const Span<const uint16_t> outputs,
-				const Span<const uint8_t> params
+				const Span<const uint8_t> params,
+				const unsigned int lod
 		) :
-				_inputs(inputs), _outputs(outputs), _params(params) {}
+				_inputs(inputs), _outputs(outputs), _params(params), _lod(lod) {}
+
+		inline unsigned int get_lod() const {
+			return _lod;
+		}
 
 		template <typename T>
 		inline const T &get_params() const {
@@ -327,6 +343,7 @@ public:
 		const Span<const uint16_t> _inputs;
 		const Span<const uint16_t> _outputs;
 		const Span<const uint8_t> _params;
+		const unsigned int _lod;
 	};
 
 	// Functions usable by node implementations during execution
@@ -337,9 +354,10 @@ public:
 				const Span<const uint16_t> outputs,
 				const Span<const uint8_t> params,
 				Span<Buffer> buffers,
-				bool using_execution_map
+				bool using_execution_map,
+				unsigned int lod
 		) :
-				_ProcessContext(inputs, outputs, params),
+				_ProcessContext(inputs, outputs, params, lod),
 				_buffers(buffers),
 				_using_execution_map(using_execution_map) {}
 
@@ -386,9 +404,10 @@ public:
 				const Span<const uint16_t> outputs,
 				const Span<const uint8_t> params,
 				Span<math::Interval> ranges,
-				Span<Buffer> buffers
+				Span<Buffer> buffers,
+				unsigned int lod
 		) :
-				_ProcessContext(inputs, outputs, params), _ranges(ranges), _buffers(buffers) {}
+				_ProcessContext(inputs, outputs, params, lod), _ranges(ranges), _buffers(buffers) {}
 
 		inline const math::Interval get_input(uint32_t i) const {
 			const uint32_t address = get_input_address(i);

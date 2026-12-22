@@ -1,11 +1,16 @@
 #include "test_cached_2d.h"
-#include "../../generators/graph/cached_2d_field.h"
+#include "../../generators/graph/cached_2d_cache.h"
 #include "../../generators/graph/voxel_generator_graph.h"
+#include "../../storage/voxel_buffer.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/math/interval.h"
+#include "../../util/thread/mutex.h"
 #include "../../util/testing/test_macros.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
+#include <functional>
 #include <thread>
 
 namespace zylann::voxel::tests {
@@ -14,316 +19,572 @@ using namespace pg;
 
 namespace {
 
-// Test function evaluated at lattice nodes
-float test_function(float x, float z) {
-	return x * x + 3.f * z;
-}
+typedef std::function<float(float, float)> Field;
 
-// Evaluator used by Cached2DField: out[i] = f(x[i], z[i])
-struct TestEvaluator {
-	void operator()(Span<const float> x, Span<const float> z, Span<float> out) const {
+// Evaluator of a test field. Counts evaluated positions, and those strictly inside a chosen tile.
+class FieldEvaluator : public Cached2DCache::Evaluator {
+public:
+	explicit FieldEvaluator(Field field) : _field(field) {}
+
+	void evaluate(Span<const float> x, Span<const float> z, Span<float> out) const override {
 		for (size_t i = 0; i < x.size(); ++i) {
-			out[i] = test_function(x[i], z[i]);
+			out[i] = _field(x[i], z[i]);
+			const float tile = float(Cached2DCache::TILE_SIZE);
+			if (x[i] > _watch_x0 && x[i] < _watch_x0 + tile && z[i] > _watch_z0 && z[i] < _watch_z0 + tile) {
+				_watched.fetch_add(1);
+				MutexLock lock(_positions_mutex);
+				_watched_positions.push_back(std::make_pair(x[i], z[i]));
+			}
 		}
+		_total.fetch_add(x.size());
 	}
+
+	uint64_t get_total() const {
+		return _total.load();
+	}
+
+	// Counts evaluations strictly inside the tile whose corner is (x0, z0)
+	void watch_tile(float x0, float z0) {
+		_watch_x0 = x0;
+		_watch_z0 = z0;
+	}
+
+	uint64_t get_watched() const {
+		return _watched.load();
+	}
+
+	// Number of different positions evaluated strictly inside the watched tile
+	uint64_t get_watched_distinct() const {
+		MutexLock lock(_positions_mutex);
+		StdVector<std::pair<float, float>> copy = _watched_positions;
+		std::sort(copy.begin(), copy.end());
+		return uint64_t(std::unique(copy.begin(), copy.end()) - copy.begin());
+	}
+
+private:
+	Field _field;
+	float _watch_x0 = 1e30f;
+	float _watch_z0 = 1e30f;
+	mutable std::atomic<uint64_t> _total{ 0 };
+	mutable std::atomic<uint64_t> _watched{ 0 };
+	mutable Mutex _positions_mutex;
+	mutable StdVector<std::pair<float, float>> _watched_positions;
 };
 
-float lerp(float a, float b, float t) {
-	return a * (1.f - t) + b * t;
+Cached2DCache::Params make_params(float tolerance, int max_level, size_t max_bytes) {
+	Cached2DCache::Params p;
+	p.tolerance = tolerance;
+	p.max_level = max_level;
+	p.max_bytes = max_bytes;
+	return p;
 }
 
-// Bilinear value from the lattice contract in the design (section 4): node (i, k) is f(i * s, k * s)
-float reference_bilinear(float x, float z, float spacing) {
-	const float limit = 8388608.f;
-	float cx = x / spacing;
-	if (!(cx >= -limit)) {
-		cx = -limit;
-	}
-	if (cx > limit) {
-		cx = limit;
-	}
-	float cz = z / spacing;
-	if (!(cz >= -limit)) {
-		cz = -limit;
-	}
-	if (cz > limit) {
-		cz = limit;
-	}
-	const int i = int(std::floor(cx));
-	const int k = int(std::floor(cz));
-	const float wx = cx - std::floor(cx);
-	const float wz = cz - std::floor(cz);
-	auto n = [spacing](int ii, int kk) {
-		return test_function(float(ii) * spacing, float(kk) * spacing);
-	};
-	const float a = wx > 0.f ? lerp(n(i, k), n(i + 1, k), wx) : n(i, k);
-	const float b = wx > 0.f ? lerp(n(i, k + 1), n(i + 1, k + 1), wx) : n(i, k + 1);
-	return wz > 0.f ? lerp(a, b, wz) : a;
+const size_t BIG_BUDGET = size_t(256) * 1024 * 1024;
+
+float plane_field(float x, float z) {
+	return 0.01f * x + 0.02f * z;
 }
 
-void sample_points(Cached2DField &field, const StdVector<float> &xs, const StdVector<float> &zs, StdVector<float> &out) {
-	out.resize(xs.size());
-	field.sample(
-			Span<const float>(xs.data(), xs.size()),
-			Span<const float>(zs.data(), zs.size()),
-			Span<float>(out.data(), out.size()),
-			TestEvaluator()
+// A cliff: rises by 6 m between x = 19 and x = 21
+float cliff_field(float x, float) {
+	const float t = std::min(1.f, std::max(0.f, (x - 19.f) / 2.f));
+	return 6.f * t * t * (3.f - 2.f * t);
+}
+
+// A broad bump that is steep over tiles (1, 0) and (2, 0) and flat elsewhere
+float bump_field(float x, float z) {
+	const float dx = x - 19.f;
+	const float dz = z - 4.f;
+	return 3.f * std::exp(-(dx * dx + dz * dz) / (2.f * 2.5f * 2.5f));
+}
+
+// Mixed relief used for determinism checks: bump, cliff and gentle waves
+float rough_field(float x, float z) {
+	return bump_field(x, z) + 0.5f * cliff_field(x, z) + 0.8f * std::sin(0.11f * x) * std::cos(0.07f * z) +
+			2.f * bump_field(0.5f * x + 9.f, z + 5.f);
+}
+
+// Surface error of `cache` against `field` on a dense grid: |dh| / sqrt(1 + slope^2)
+float max_surface_error(const Cached2DCache &cache, const Field &field, float x0, float z0, float x1, float z1, float step) {
+	const float h = 1.f / 64.f;
+	float worst = 0.f;
+	StdVector<float> xs;
+	StdVector<float> zs;
+	for (float z = z0; z < z1; z += step) {
+		for (float x = x0; x < x1; x += step) {
+			xs.push_back(x);
+			zs.push_back(z);
+		}
+	}
+	StdVector<float> out(xs.size());
+	cache.sample(
+			Span<const float>(xs.data(), xs.size()), Span<const float>(zs.data(), zs.size()), Span<float>(out.data(), out.size())
 	);
+	for (size_t i = 0; i < xs.size(); ++i) {
+		const float exact = field(xs[i], zs[i]);
+		const float gx = (field(xs[i] + h, zs[i]) - field(xs[i] - h, zs[i])) / (2.f * h);
+		const float gz = (field(xs[i], zs[i] + h) - field(xs[i], zs[i] - h)) / (2.f * h);
+		const float err = std::abs(out[i] - exact) / std::sqrt(1.f + gx * gx + gz * gz);
+		worst = std::max(worst, err);
+	}
+	return worst;
+}
+
+float sample_one(const Cached2DCache &cache, float x, float z) {
+	float out = 0.f;
+	cache.sample(Span<const float>(&x, 1), Span<const float>(&z, 1), Span<float>(&out, 1));
+	return out;
+}
+
+// Deterministic positions spread over [-40, 70] x [-40, 70], including tile edges and corners
+void make_positions(StdVector<float> &xs, StdVector<float> &zs, unsigned int count) {
+	uint32_t s = 12345u;
+	auto next = [&s]() {
+		s = s * 1664525u + 1013904223u;
+		return float(s >> 8) / float(1u << 24);
+	};
+	for (unsigned int i = 0; i < count; ++i) {
+		float x = -40.f + 110.f * next();
+		float z = -40.f + 110.f * next();
+		if (i % 7 == 0) {
+			x = std::floor(x / 8.f) * 8.f;
+		}
+		if (i % 11 == 0) {
+			z = std::floor(z / 8.f) * 8.f;
+		}
+		xs.push_back(x);
+		zs.push_back(z);
+	}
+}
+
+bool same_bits(const StdVector<float> &a, const StdVector<float> &b) {
+	return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
 } // namespace
 
 // Requirements: WRLD-36
-void test_cached_2d_field_exact_at_lattice_points() {
-	Cached2DField field(1.f, 65536);
-	StdVector<float> xs;
-	StdVector<float> zs;
-	for (int z = -5; z <= 5; ++z) {
-		for (int x = -5; x <= 5; ++x) {
-			xs.push_back(float(x));
-			zs.push_back(float(z));
+void test_cached_2d_cache_levels_follow_the_function() {
+	// A plane is reproduced by the coarsest lattice
+	{
+		FieldEvaluator evaluator(plane_field);
+		Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+		for (float z = 0.5f; z < 40.f; z += 7.f) {
+			for (float x = 0.5f; x < 40.f; x += 7.f) {
+				ZN_TEST_ASSERT(cache.get_level_at(x, z) == 0);
+			}
 		}
 	}
-	StdVector<float> out;
-	sample_points(field, xs, zs, out);
-	for (size_t i = 0; i < xs.size(); ++i) {
-		ZN_TEST_ASSERT(out[i] == test_function(xs[i], zs[i]));
+	// A cliff needs finer tiles where it is, and not elsewhere
+	{
+		FieldEvaluator evaluator(cliff_field);
+		Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+		ZN_TEST_ASSERT(cache.get_level_at(20.f, 4.f) >= 1);
+		ZN_TEST_ASSERT(cache.get_level_at(4.f, 4.f) == 0);
+		ZN_TEST_ASSERT(cache.get_level_at(36.f, 4.f) == 0);
 	}
-	// Each distinct lattice node is evaluated once
-	ZN_TEST_ASSERT(field.get_evaluated_node_count() == xs.size());
-}
-
-// Requirements: WRLD-36
-void test_cached_2d_field_bilinear_between_nodes() {
-	const float spacing = 0.5f;
-	Cached2DField field(spacing, 65536);
-	// Includes negative coordinates and points between lattice nodes on both axes
-	const float samples[][2] = {
-		{ 0.25f, 0.75f }, { -0.25f, 0.1f }, { 1.3f, -2.7f }, { -3.9f, -0.6f }, { 0.5f, 0.2f }, { 2.f, 4.f }
-	};
-	for (const auto &p : samples) {
-		StdVector<float> xs;
-		StdVector<float> zs;
-		xs.push_back(p[0]);
-		zs.push_back(p[1]);
-		StdVector<float> out;
-		sample_points(field, xs, zs, out);
-		const float expected = reference_bilinear(p[0], p[1], spacing);
-		ZN_TEST_ASSERT(std::abs(out[0] - expected) <= 1e-5f * (1.f + std::abs(expected)));
+	// The level cap is respected
+	for (int cap = 0; cap <= 2; ++cap) {
+		FieldEvaluator evaluator(cliff_field);
+		Cached2DCache cache(evaluator, make_params(0.001f, cap, BIG_BUDGET));
+		ZN_TEST_ASSERT(cache.get_level_at(20.f, 4.f) == cap);
+	}
+	// A tighter tolerance never gives a coarser tile
+	{
+		FieldEvaluator evaluator(bump_field);
+		Cached2DCache loose(evaluator, make_params(0.2f, 3, BIG_BUDGET));
+		Cached2DCache tight(evaluator, make_params(0.01f, 3, BIG_BUDGET));
+		for (float x = 4.f; x < 36.f; x += 8.f) {
+			ZN_TEST_ASSERT(tight.get_level_at(x, 4.f) >= loose.get_level_at(x, 4.f));
+		}
 	}
 }
 
 // Requirements: WRLD-36
-void test_cached_2d_field_batch_order_independent() {
-	const float spacing = 0.5f;
+void test_cached_2d_cache_finest_level_halves_the_error_at_a_step() {
+	// A jump narrower than the finest cell cannot be followed. A finer lattice makes the blur around it narrower.
+	const Field step = [](float x, float) { return x < 20.03f ? 0.f : 3.f; };
+	float worst[2];
+	for (int k = 0; k < 2; ++k) {
+		FieldEvaluator evaluator(step);
+		Cached2DCache cache(evaluator, make_params(0.01f, 3 + k, BIG_BUDGET));
+		ZN_TEST_ASSERT(cache.get_level_at(20.5f, 4.f) == 3 + k);
+		worst[k] = 0.f;
+		for (float x = 19.9f; x < 20.2f; x += 1.f / 256.f) {
+			worst[k] = std::max(worst[k], std::abs(sample_one(cache, x, 4.f) - step(x, 4.f)));
+		}
+	}
+	// The step stays inside the 1.5 m budget of isolated edges only if the finer level is available
+	ZN_TEST_ASSERT(worst[1] < worst[0]);
+	ZN_TEST_ASSERT(worst[1] <= 1.6f);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_global_stats_count_tiles() {
+	FieldEvaluator evaluator(plane_field);
+	Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+	Cached2DCache::reset_global_peak();
+	const Cached2DCache::Stats before = Cached2DCache::get_global_stats();
+	ZN_TEST_ASSERT(before.tiles_built == 0);
+	ZN_TEST_ASSERT(before.node_evaluations == 0);
+	const uint64_t live_before = before.live_bytes;
+	sample_one(cache, 4.f, 4.f);
+	const Cached2DCache::Stats after = Cached2DCache::get_global_stats();
+	// One stitched tile needs its own raw tile and the raw tiles of its four neighbours
+	ZN_TEST_ASSERT(after.tiles_built == 5);
+	ZN_TEST_ASSERT(after.tiles_per_level[0] == 5);
+	// A smooth tile costs its 5 x 5 lattice plus the 9 x 9 refinement check, and the second stage is skipped
+	ZN_TEST_ASSERT(after.node_evaluations == 5 * 81);
+	ZN_TEST_ASSERT(after.second_stage_runs[0] == 0);
+	ZN_TEST_ASSERT(after.second_stage_skips[0] == 5);
+	ZN_TEST_ASSERT(after.live_bytes > live_before);
+	ZN_TEST_ASSERT(after.peak_bytes >= after.live_bytes);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_never_evaluates_a_position_twice_in_a_tile() {
+	int deepest = 0;
+	for (int tx = 1; tx < 14; ++tx) {
+		FieldEvaluator evaluator(rough_field);
+		const float x0 = float(tx * Cached2DCache::TILE_SIZE);
+		const float z0 = float(2 * Cached2DCache::TILE_SIZE);
+		evaluator.watch_tile(x0, z0);
+		Cached2DCache cache(evaluator, make_params(0.02f, 4, BIG_BUDGET));
+		sample_one(cache, x0 + 1.3f, z0 + 1.7f);
+		deepest = std::max(deepest, cache.get_level_at(x0 + 1.3f, z0 + 1.7f));
+		ZN_TEST_ASSERT(evaluator.get_watched() == evaluator.get_watched_distinct());
+	}
+	// The check only means something if some tile was refined beyond the first levels
+	ZN_TEST_ASSERT(deepest >= 2);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_exact_at_whole_metres() {
+	FieldEvaluator evaluator(rough_field);
+	Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+	for (int z = -20; z <= 40; z += 3) {
+		for (int x = -20; x <= 50; x += 3) {
+			ZN_TEST_ASSERT(sample_one(cache, float(x), float(z)) == rough_field(float(x), float(z)));
+		}
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_stays_within_tolerance() {
+	const float tolerance = 0.07f;
+	// Smooth relief: the dense check stays within a small margin of the tolerance
+	{
+		FieldEvaluator evaluator(rough_field);
+		Cached2DCache cache(evaluator, make_params(tolerance, 3, BIG_BUDGET));
+		const float err = max_surface_error(cache, rough_field, 0.f, 0.f, 48.f, 24.f, 1.f / 16.f);
+		ZN_TEST_ASSERT(err <= 1.25f * tolerance);
+	}
+	// Ridges narrower than a cell are found wherever they sit between nodes. Their width stays above what the finest level can follow within the tolerance (a ridge of width s peaks 2^-6 / s^2 off at level 3).
+	for (int k = 0; k < 8; ++k) {
+		const float ridge_x = 20.f + 0.0625f * float(k * 8 + 3);
+		const Field ridge = [ridge_x](float x, float) {
+			const float d = (x - ridge_x) / 0.25f;
+			return 2.f * std::exp(-0.5f * d * d);
+		};
+		FieldEvaluator evaluator(ridge);
+		Cached2DCache cache(evaluator, make_params(tolerance, 3, BIG_BUDGET));
+		const float err = max_surface_error(cache, ridge, 8.f, 0.f, 40.f, 8.f, 1.f / 16.f);
+		ZN_TEST_ASSERT(err <= 1.25f * tolerance);
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_tile_edges_are_continuous() {
+	FieldEvaluator evaluator(bump_field);
+	Cached2DCache cache(evaluator, make_params(0.02f, 3, BIG_BUDGET));
+
+	// The test only means something if neighbouring tiles use different levels
+	bool levels_differ = false;
+	for (int tx = 0; tx < 5; ++tx) {
+		const int a = cache.get_level_at(8.f * float(tx) + 1.f, 4.f);
+		const int b = cache.get_level_at(8.f * float(tx + 1) + 1.f, 4.f);
+		levels_differ = levels_differ || a != b;
+	}
+	ZN_TEST_ASSERT(levels_differ);
+
+	// Slope of the bump is below 1, so a step of 2^-12 changes values by well under 5e-4 when there is no crack
+	const float dx = 1.f / 4096.f;
+	for (float edge = 8.f; edge <= 32.f; edge += 8.f) {
+		for (float t = 0.f; t < 16.f; t += 0.25f) {
+			ZN_TEST_ASSERT(std::abs(sample_one(cache, edge, t) - sample_one(cache, edge - dx, t)) <= 5e-4f);
+			ZN_TEST_ASSERT(std::abs(sample_one(cache, t + 8.f, edge) - sample_one(cache, t + 8.f, edge - dx)) <= 5e-4f);
+		}
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_is_deterministic() {
 	StdVector<float> xs;
 	StdVector<float> zs;
-	for (int i = 0; i < 300; ++i) {
-		xs.push_back(0.37f * float(i) - 40.f);
-		zs.push_back(-0.23f * float(i) + 17.f);
+	make_positions(xs, zs, 3000);
+	const size_t n = xs.size();
+
+	// Reference: one cache, one batch
+	FieldEvaluator reference_evaluator(rough_field);
+	Cached2DCache reference_cache(reference_evaluator, make_params(0.07f, 3, BIG_BUDGET));
+	StdVector<float> reference(n);
+	reference_cache.sample(
+			Span<const float>(xs.data(), n), Span<const float>(zs.data(), n), Span<float>(reference.data(), n)
+	);
+	// The reference is the function itself at whole metres, so a cache returning anything else cannot pass
+	unsigned int whole_metre_count = 0;
+	for (size_t i = 0; i < n; ++i) {
+		if (xs[i] == std::floor(xs[i]) && zs[i] == std::floor(zs[i])) {
+			ZN_TEST_ASSERT(reference[i] == rough_field(xs[i], zs[i]));
+			++whole_metre_count;
+		}
+	}
+	ZN_TEST_ASSERT(whole_metre_count > 10);
+
+	// Shuffled order, small batches
+	{
+		FieldEvaluator evaluator(rough_field);
+		Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+		StdVector<unsigned int> order(n);
+		// 1009 is prime and does not divide 3000, so this is a permutation
+		for (unsigned int i = 0; i < n; ++i) {
+			order[i] = (i * 1009u) % n;
+		}
+		StdVector<float> out(n);
+		for (unsigned int begin = 0; begin < n; begin += 7) {
+			const unsigned int count = std::min(7u, unsigned(n) - begin);
+			float bx[7];
+			float bz[7];
+			float bo[7];
+			for (unsigned int j = 0; j < count; ++j) {
+				bx[j] = xs[order[begin + j]];
+				bz[j] = zs[order[begin + j]];
+			}
+			cache.sample(Span<const float>(bx, count), Span<const float>(bz, count), Span<float>(bo, count));
+			for (unsigned int j = 0; j < count; ++j) {
+				out[order[begin + j]] = bo[j];
+			}
+		}
+		ZN_TEST_ASSERT(same_bits(out, reference));
 	}
 
-	Cached2DField forward(spacing, 65536);
-	StdVector<float> out_forward;
-	sample_points(forward, xs, zs, out_forward);
-
-	// Reversed order in one call
-	StdVector<float> rx(xs.rbegin(), xs.rend());
-	StdVector<float> rz(zs.rbegin(), zs.rend());
-	StdVector<float> out_reversed_raw;
-	sample_points(forward, rx, rz, out_reversed_raw);
-
-	// One sample at a time, on a fresh field
-	Cached2DField single(spacing, 65536);
-	StdVector<float> out_single;
-	for (size_t i = 0; i < xs.size(); ++i) {
-		StdVector<float> one_x;
-		StdVector<float> one_z;
-		one_x.push_back(xs[i]);
-		one_z.push_back(zs[i]);
-		StdVector<float> one_out;
-		sample_points(single, one_x, one_z, one_out);
-		out_single.push_back(one_out[0]);
+	// Tiny budget: tiles are evicted and rebuilt all the time
+	{
+		FieldEvaluator evaluator(rough_field);
+		Cached2DCache cache(evaluator, make_params(0.07f, 3, size_t(48) * 1024));
+		StdVector<float> out(n);
+		for (int pass = 0; pass < 2; ++pass) {
+			cache.sample(Span<const float>(xs.data(), n), Span<const float>(zs.data(), n), Span<float>(out.data(), n));
+			ZN_TEST_ASSERT(same_bits(out, reference));
+		}
 	}
 
-	for (size_t i = 0; i < xs.size(); ++i) {
-		ZN_TEST_ASSERT(out_forward[i] == out_reversed_raw[xs.size() - 1 - i]);
-		ZN_TEST_ASSERT(out_forward[i] == out_single[i]);
-	}
-}
-
-// Requirements: WRLD-36
-void test_cached_2d_field_reuses_nodes() {
-	Cached2DField field(0.5f, 65536);
-	StdVector<float> xs;
-	StdVector<float> zs;
-	for (int i = 0; i < 50; ++i) {
-		xs.push_back(0.3f * float(i));
-		zs.push_back(0.7f * float(i));
-	}
-	StdVector<float> out;
-	sample_points(field, xs, zs, out);
-	const uint64_t evaluated_first = field.get_evaluated_node_count();
-	ZN_TEST_ASSERT(evaluated_first > 0);
-
-	// Same samples again: every node is already cached
-	StdVector<float> out_again;
-	sample_points(field, xs, zs, out_again);
-	ZN_TEST_ASSERT(field.get_evaluated_node_count() == evaluated_first);
-	for (size_t i = 0; i < out.size(); ++i) {
-		ZN_TEST_ASSERT(out[i] == out_again[i]);
-	}
-}
-
-// Requirements: WRLD-36
-void test_cached_2d_field_eviction_bounded_and_correct() {
-	const float spacing = 0.5f;
-	Cached2DField field(spacing, 16);
-
-	// Hundreds of tiles of 8 x 8 nodes, far more than the 16 allowed
-	StdVector<float> xs;
-	StdVector<float> zs;
-	for (int i = 0; i < 400; ++i) {
-		xs.push_back(float(i) * 4.f * spacing + 0.1f);
-		zs.push_back(float((i * 7) % 300) * 4.f * spacing + 0.3f);
-	}
-	StdVector<float> first;
-	sample_points(field, xs, zs, first);
-	ZN_TEST_ASSERT(field.get_tile_count() <= 16);
-
-	// Evicted nodes are re-evaluated to the same values
-	StdVector<float> second;
-	sample_points(field, xs, zs, second);
-	ZN_TEST_ASSERT(field.get_tile_count() <= 16);
-	for (size_t i = 0; i < first.size(); ++i) {
-		ZN_TEST_ASSERT(first[i] == second[i]);
-	}
-}
-
-// Requirements: WRLD-36
-void test_cached_2d_field_threads() {
-	const float spacing = 0.5f;
-	StdVector<float> xs;
-	StdVector<float> zs;
-	for (int i = 0; i < 2000; ++i) {
-		xs.push_back(0.21f * float(i % 97) - 9.f);
-		zs.push_back(0.17f * float(i % 83) - 4.f);
-	}
-
-	// Single-thread reference
-	Cached2DField reference(spacing, 65536);
-	StdVector<float> expected;
-	sample_points(reference, xs, zs, expected);
-
-	// Small capacity, overlapping areas, different batch sizes per thread
-	Cached2DField shared(spacing, 16);
-	std::atomic<int> mismatches{ 0 };
-	StdVector<std::thread> threads;
-	for (int t = 0; t < 8; ++t) {
-		threads.push_back(std::thread([&, t]() {
-			const size_t batch = size_t(16 << (t % 4));
-			for (int pass = 0; pass < 3; ++pass) {
-				for (size_t begin = 0; begin < xs.size(); begin += batch) {
-					const size_t end = begin + batch < xs.size() ? begin + batch : xs.size();
-					StdVector<float> bx(xs.begin() + begin, xs.begin() + end);
-					StdVector<float> bz(zs.begin() + begin, zs.begin() + end);
-					StdVector<float> out;
-					sample_points(shared, bx, bz, out);
-					for (size_t i = 0; i < out.size(); ++i) {
-						if (out[i] != expected[begin + i]) {
-							mismatches.fetch_add(1);
-						}
+	// Threads sharing one cache, each walking the positions from another start
+	{
+		FieldEvaluator evaluator(rough_field);
+		Cached2DCache cache(evaluator, make_params(0.07f, 3, size_t(256) * 1024));
+		const unsigned int thread_count = 8;
+		StdVector<StdVector<float>> results(thread_count);
+		StdVector<std::thread> threads;
+		for (unsigned int t = 0; t < thread_count; ++t) {
+			results[t].resize(n);
+			threads.emplace_back([&, t]() {
+				const unsigned int start = (n / thread_count) * t;
+				for (unsigned int i = 0; i < n; i += 50) {
+					const unsigned int count = std::min(50u, unsigned(n) - i);
+					float bx[50];
+					float bz[50];
+					float bo[50];
+					for (unsigned int j = 0; j < count; ++j) {
+						bx[j] = xs[(start + i + j) % n];
+						bz[j] = zs[(start + i + j) % n];
+					}
+					cache.sample(Span<const float>(bx, count), Span<const float>(bz, count), Span<float>(bo, count));
+					for (unsigned int j = 0; j < count; ++j) {
+						results[t][(start + i + j) % n] = bo[j];
 					}
 				}
-			}
-		}));
-	}
-	for (std::thread &th : threads) {
-		th.join();
-	}
-	ZN_TEST_ASSERT(mismatches.load() == 0);
-	ZN_TEST_ASSERT(shared.get_tile_count() <= 16);
-}
-
-// Requirements: WRLD-36
-void test_cached_2d_field_node_range() {
-	const float spacing = 0.5f;
-	Cached2DField field(spacing, 65536);
-
-	// Small box: the range contains every sample inside it
-	const math::Interval x(0.1f, 3.9f);
-	const math::Interval z(-2.2f, 1.4f);
-	math::Interval range;
-	ZN_TEST_ASSERT(field.try_get_node_range(x, z, range, TestEvaluator()));
-	for (int iz = 0; iz <= 10; ++iz) {
-		for (int ix = 0; ix <= 10; ++ix) {
-			const float px = x.min + (x.max - x.min) * float(ix) / 10.f;
-			const float pz = z.min + (z.max - z.min) * float(iz) / 10.f;
-			StdVector<float> xs;
-			StdVector<float> zs;
-			xs.push_back(px);
-			zs.push_back(pz);
-			StdVector<float> out;
-			sample_points(field, xs, zs, out);
-			ZN_TEST_ASSERT(range.contains(out[0]));
+			});
+		}
+		for (std::thread &th : threads) {
+			th.join();
+		}
+		for (unsigned int t = 0; t < thread_count; ++t) {
+			ZN_TEST_ASSERT(same_bits(results[t], reference));
 		}
 	}
-
-	// Box above the 4096 node cap: no node range
-	math::Interval big_range;
-	ZN_TEST_ASSERT(!field.try_get_node_range(math::Interval(0.f, 1000.f), math::Interval(0.f, 1000.f), big_range, TestEvaluator()));
-
-	// Infinite bounds: no node range
-	math::Interval inf_range;
-	ZN_TEST_ASSERT(!field.try_get_node_range(
-			math::Interval(0.f, INFINITY), math::Interval(0.f, 1.f), inf_range, TestEvaluator()
-	));
 }
 
-namespace {
-
-// Evaluator returning a non-finite value at selected nodes, and finite values elsewhere
-struct NonFiniteNodeEvaluator {
-	float bad_value;
-
-	void operator()(Span<const float> x, Span<const float> z, Span<float> out) const {
-		for (size_t i = 0; i < x.size(); ++i) {
-			out[i] = x[i] > 0.5f ? bad_value : test_function(x[i], z[i]);
+// Requirements: WRLD-36
+void test_cached_2d_cache_memory_is_bounded() {
+	const size_t budget = size_t(256) * 1024;
+	FieldEvaluator evaluator(rough_field);
+	Cached2DCache cache(evaluator, make_params(0.07f, 3, budget));
+	// 60 x 60 tiles of rough relief far exceed the budget
+	for (int tz = 0; tz < 60; ++tz) {
+		StdVector<float> xs;
+		StdVector<float> zs;
+		for (int tx = 0; tx < 60; ++tx) {
+			xs.push_back(8.f * float(tx) + 3.3f);
+			zs.push_back(8.f * float(tz) + 4.4f);
 		}
+		StdVector<float> out(xs.size());
+		cache.sample(
+				Span<const float>(xs.data(), xs.size()),
+				Span<const float>(zs.data(), zs.size()),
+				Span<float>(out.data(), out.size())
+		);
+		ZN_TEST_ASSERT(cache.get_byte_count() <= budget);
 	}
-};
-
-} // namespace
-
-// Requirements: WRLD-36
-void test_cached_2d_field_node_range_rejects_non_finite_nodes() {
-	// A non-finite node inside the box must not give a node range: the caller then analyses the function instead
-	const math::Interval x(0.f, 1.f);
-	const math::Interval z(0.f, 1.f);
-	const float bad_values[] = { NAN, INFINITY, -INFINITY };
-	for (float bad : bad_values) {
-		Cached2DField field(0.5f, 65536);
-		math::Interval range;
-		ZN_TEST_ASSERT(!field.try_get_node_range(x, z, range, NonFiniteNodeEvaluator{ bad }));
-	}
+	ZN_TEST_ASSERT(cache.get_tile_count() > 0);
+	ZN_TEST_ASSERT(cache.get_tile_count() < 3600);
 }
 
 // Requirements: WRLD-36
-void test_cached_2d_field_non_finite_inputs() {
-	Cached2DField field(0.5f, 65536);
+void test_cached_2d_cache_keeps_recently_used_tiles() {
+	FieldEvaluator evaluator(plane_field);
+	evaluator.watch_tile(0.f, 0.f);
+	Cached2DCache cache(evaluator, make_params(0.07f, 3, size_t(64) * 1024));
+	const float hot_value = sample_one(cache, 3.5f, 3.5f);
+	const uint64_t built = evaluator.get_watched();
+	ZN_TEST_ASSERT(built > 0);
+	// Many other tiles pass through the cache, the hot tile is used in between
+	for (int i = 1; i < 3000; ++i) {
+		sample_one(cache, 8.f * float(i % 50) + 3.5f, 8.f * float(i / 50 + 1) + 3.5f);
+		ZN_TEST_ASSERT(sample_one(cache, 3.5f, 3.5f) == hot_value);
+	}
+	ZN_TEST_ASSERT(evaluator.get_watched() == built);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_builds_each_tile_once_across_threads() {
 	StdVector<float> xs;
 	StdVector<float> zs;
-	xs.push_back(NAN);
-	zs.push_back(1.f);
-	xs.push_back(INFINITY);
-	zs.push_back(-INFINITY);
-	xs.push_back(-INFINITY);
-	zs.push_back(NAN);
-	StdVector<float> out;
-	sample_points(field, xs, zs, out);
-	for (float v : out) {
-		ZN_TEST_ASSERT(std::isfinite(v));
+	for (int tz = 0; tz < 6; ++tz) {
+		for (int tx = 0; tx < 6; ++tx) {
+			xs.push_back(8.f * float(tx) + 1.7f);
+			zs.push_back(8.f * float(tz) + 5.1f);
+		}
 	}
+	const size_t n = xs.size();
+
+	FieldEvaluator single_evaluator(rough_field);
+	{
+		Cached2DCache cache(single_evaluator, make_params(0.07f, 3, BIG_BUDGET));
+		StdVector<float> out(n);
+		cache.sample(Span<const float>(xs.data(), n), Span<const float>(zs.data(), n), Span<float>(out.data(), n));
+	}
+
+	FieldEvaluator shared_evaluator(rough_field);
+	{
+		Cached2DCache cache(shared_evaluator, make_params(0.07f, 3, BIG_BUDGET));
+		StdVector<std::thread> threads;
+		for (int t = 0; t < 8; ++t) {
+			threads.emplace_back([&]() {
+				StdVector<float> out(n);
+				cache.sample(Span<const float>(xs.data(), n), Span<const float>(zs.data(), n), Span<float>(out.data(), n));
+			});
+		}
+		for (std::thread &th : threads) {
+			th.join();
+		}
+	}
+	ZN_TEST_ASSERT(single_evaluator.get_total() > 0);
+	ZN_TEST_ASSERT(shared_evaluator.get_total() == single_evaluator.get_total());
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_smooth_tiles_are_cheap() {
+	FieldEvaluator evaluator(plane_field);
+	Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+	StdVector<float> xs;
+	StdVector<float> zs;
+	for (int tz = 0; tz < 8; ++tz) {
+		for (int tx = 0; tx < 8; ++tx) {
+			xs.push_back(8.f * float(tx) + 2.f);
+			zs.push_back(8.f * float(tz) + 2.f);
+		}
+	}
+	StdVector<float> out(xs.size());
+	cache.sample(
+			Span<const float>(xs.data(), xs.size()), Span<const float>(zs.data(), xs.size()), Span<float>(out.data(), out.size())
+	);
+	// 8 x 8 tiles plus a ring of neighbours: the coarse lattice, the midpoints of the first refinement and the centres of the second
+	ZN_TEST_ASSERT(evaluator.get_total() >= uint64_t(8 * 8 * 81));
+	ZN_TEST_ASSERT(evaluator.get_total() <= uint64_t(10 * 10 * 600));
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_range_is_sound() {
+	FieldEvaluator evaluator(rough_field);
+	Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+	const math::Interval boxes_x[] = { math::Interval(-20.f, 20.f), math::Interval(10.f, 11.f), math::Interval(16.f, 24.f) };
+	const math::Interval boxes_z[] = { math::Interval(-20.f, 20.f), math::Interval(0.f, 1.f), math::Interval(0.f, 8.f) };
+	for (unsigned int b = 0; b < 3; ++b) {
+		math::Interval range;
+		ZN_TEST_ASSERT(cache.try_get_range(boxes_x[b], boxes_z[b], range));
+		for (int iz = 0; iz <= 80; ++iz) {
+			for (int ix = 0; ix <= 80; ++ix) {
+				const float x = boxes_x[b].min + (boxes_x[b].max - boxes_x[b].min) * float(ix) / 80.f;
+				const float z = boxes_z[b].min + (boxes_z[b].max - boxes_z[b].min) * float(iz) / 80.f;
+				ZN_TEST_ASSERT(range.contains(sample_one(cache, x, z)));
+			}
+		}
+	}
+	// More tiles than the cap: refused
+	math::Interval big;
+	ZN_TEST_ASSERT(!cache.try_get_range(math::Interval(0.f, 1000.f), math::Interval(0.f, 1000.f), big));
+	// Not finite: refused
+	ZN_TEST_ASSERT(!cache.try_get_range(math::Interval(0.f, INFINITY), math::Interval(0.f, 1.f), big));
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_range_rejects_non_finite_values() {
+	// Control: with finite values the same box has a range
+	{
+		FieldEvaluator evaluator(plane_field);
+		Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+		math::Interval range;
+		ZN_TEST_ASSERT(cache.try_get_range(math::Interval(0.f, 4.f), math::Interval(0.f, 4.f), range));
+	}
+	const float bad_values[] = { NAN, INFINITY, -INFINITY };
+	for (float bad : bad_values) {
+		FieldEvaluator evaluator([bad](float x, float z) { return x > 0.5f ? bad : plane_field(x, z); });
+		Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+		math::Interval range;
+		ZN_TEST_ASSERT(!cache.try_get_range(math::Interval(0.f, 4.f), math::Interval(0.f, 4.f), range));
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_non_finite_inputs() {
+	FieldEvaluator evaluator(plane_field);
+	Cached2DCache cache(evaluator, make_params(0.07f, 3, BIG_BUDGET));
+	const float bad[] = { NAN, INFINITY, -INFINITY, 1e30f, -1e30f };
+	for (float v : bad) {
+		ZN_TEST_ASSERT(std::isfinite(sample_one(cache, v, 1.f)));
+		ZN_TEST_ASSERT(std::isfinite(sample_one(cache, 1.f, v)));
+	}
+	ZN_TEST_ASSERT(sample_one(cache, NAN, 1.f) == sample_one(cache, -Cached2DCache::COORDINATE_LIMIT, 1.f));
+	ZN_TEST_ASSERT(sample_one(cache, -Cached2DCache::COORDINATE_LIMIT, 1.f) == plane_field(-Cached2DCache::COORDINATE_LIMIT, 1.f));
+	ZN_TEST_ASSERT(sample_one(cache, 1e30f, 1.f) == plane_field(Cached2DCache::COORDINATE_LIMIT, 1.f));
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_cache_rejects_invalid_parameters() {
+	typedef Cached2DCache C;
+	ZN_TEST_ASSERT(C::validate_params(0.07f, 4, 256, 1).empty());
+	ZN_TEST_ASSERT(C::validate_params(0.07f, 0, 4, 0).empty());
+	ZN_TEST_ASSERT(!C::validate_params(0.f, 3, 256, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(-1.f, 3, 256, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(NAN, 3, 256, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(INFINITY, 3, 256, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(0.07f, -1, 256, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(0.07f, 5, 256, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(0.07f, 3, 3, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(0.07f, 3, 65537, 1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(0.07f, 3, 256, -1).empty());
+	ZN_TEST_ASSERT(!C::validate_params(0.07f, 3, 256, 9).empty());
 }
 
 namespace {
@@ -352,8 +613,8 @@ Ref<VoxelGraphFunction> make_quadratic_function(float z_factor, uint32_t &out_z_
 // Main graph: X and Z feed a Cached2D node running `inner`, whose output goes to SDF.
 Ref<VoxelGeneratorGraph> make_cached_generator(
 		Ref<VoxelGraphFunction> inner,
-		float spacing,
-		int max_tiles,
+		float tolerance,
+		int max_cached_lod,
 		uint32_t &out_cached_node
 ) {
 	Ref<VoxelGeneratorGraph> generator;
@@ -364,8 +625,8 @@ Ref<VoxelGeneratorGraph> make_cached_generator(
 	out_cached_node = g->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
 	const uint32_t n_out = g->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
 	g->set_node_param(out_cached_node, 0, inner);
-	g->set_node_param(out_cached_node, 1, spacing);
-	g->set_node_param(out_cached_node, 2, max_tiles);
+	g->set_node_param(out_cached_node, 1, tolerance);
+	g->set_node_param(out_cached_node, 4, max_cached_lod);
 	g->add_connection(n_x, 0, out_cached_node, 0);
 	g->add_connection(n_z, 0, out_cached_node, 1);
 	g->add_connection(out_cached_node, 0, n_out, 0);
@@ -396,14 +657,16 @@ void check_compile_error(VoxelGeneratorGraph &generator, uint32_t node_id, const
 	ZN_TEST_ASSERT(result.message.find(expected_message) != -1);
 }
 
+
 } // namespace
 
+
 // Requirements: WRLD-36
-void test_cached_2d_node_exact_at_lattice_points() {
+void test_cached_2d_node_exact_at_whole_metres() {
 	uint32_t z_factor_node;
 	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
 	uint32_t cached_node;
-	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 1.f, 65536, cached_node);
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 	CompilationResult result = generator->compile(true);
 	ZN_TEST_ASSERT(result.success);
 
@@ -416,20 +679,211 @@ void test_cached_2d_node_exact_at_lattice_points() {
 }
 
 // Requirements: WRLD-36
-void test_cached_2d_node_interpolates_between_nodes() {
-	const float spacing = 0.5f;
+void test_cached_2d_node_stays_within_tolerance() {
+	const float tolerance = 0.07f;
 	uint32_t z_factor_node;
 	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
 	uint32_t cached_node;
-	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, spacing, 65536, cached_node);
-	CompilationResult result = generator->compile(true);
-	ZN_TEST_ASSERT(result.success);
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, tolerance, 1, cached_node);
+	ZN_TEST_ASSERT(generator->compile(true).success);
 
-	const float samples[][2] = { { 0.25f, 0.75f }, { -0.25f, 0.1f }, { 1.3f, -2.7f }, { -3.9f, -0.6f } };
-	for (const auto &p : samples) {
-		const float expected = reference_bilinear(p[0], p[1], spacing);
-		const float actual = sample_generator(**generator, p[0], p[1]);
-		ZN_TEST_ASSERT(std::abs(actual - expected) <= 1e-5f * (1.f + std::abs(expected)));
+	// f = x^2 + 3z: gradient (2x, 3)
+	for (int iz = 0; iz < 60; ++iz) {
+		for (int ix = 0; ix < 60; ++ix) {
+			const float x = -3.f + 0.1337f * float(ix);
+			const float z = -3.f + 0.1291f * float(iz);
+			const float exact = x * x + 3.f * z;
+			const float gx = 2.f * x;
+			const float surface_error = std::abs(sample_generator(**generator, x, z) - exact) / std::sqrt(1.f + gx * gx + 9.f);
+			ZN_TEST_ASSERT(surface_error <= 1.25f * tolerance);
+		}
+	}
+}
+
+namespace {
+
+// Main graph with Cached2D fed by (x + 0.37, z + 0.61), so voxel positions are never lattice nodes
+Ref<VoxelGeneratorGraph> make_offset_generator(Ref<VoxelGraphFunction> inner, bool cached, int max_cached_lod) {
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	generator->set_sdf_clip_threshold(1.0e9f);
+	Ref<VoxelGraphFunction> g = generator->get_main_function();
+	const uint32_t n_x = g->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_z = g->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t n_ax = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	const uint32_t n_az = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	const uint32_t n_fn = g->create_node(cached ? VoxelGraphFunction::NODE_CACHED_2D : VoxelGraphFunction::NODE_FUNCTION, Vector2());
+	const uint32_t n_out = g->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	g->set_node_default_input(n_ax, 1, 0.37f);
+	g->set_node_default_input(n_az, 1, 0.61f);
+	g->add_connection(n_x, 0, n_ax, 0);
+	g->add_connection(n_z, 0, n_az, 0);
+	g->set_node_param(n_fn, 0, inner);
+	if (cached) {
+		g->set_node_param(n_fn, 4, max_cached_lod);
+	}
+	g->add_connection(n_ax, 0, n_fn, 0);
+	g->add_connection(n_az, 0, n_fn, 1);
+	g->add_connection(n_fn, 0, n_out, 0);
+	return generator;
+}
+
+void generate_flat_block(VoxelGeneratorGraph &generator, Vector3i origin, int lod, VoxelBuffer &buffer) {
+	buffer.create(16, 16, 16);
+	buffer.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_32_BIT);
+	generator.generate_block(VoxelGenerator::VoxelQueryData{ buffer, origin, uint32_t(lod) });
+}
+
+} // namespace
+
+// Requirements: WRLD-36
+void test_cached_2d_node_uses_the_cache_only_up_to_max_cached_lod() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+	Ref<VoxelGeneratorGraph> cached = make_offset_generator(inner, true, 1);
+	Ref<VoxelGeneratorGraph> exact = make_offset_generator(inner, false, 0);
+	ZN_TEST_ASSERT(cached->compile(true).success);
+	ZN_TEST_ASSERT(exact->compile(true).success);
+
+	const Vector3i origin(-40, 0, 24);
+	bool cache_differs_from_exact = false;
+	for (int lod = 0; lod <= 3; ++lod) {
+		VoxelBuffer cached_block(VoxelBuffer::ALLOCATOR_DEFAULT);
+		VoxelBuffer exact_block(VoxelBuffer::ALLOCATOR_DEFAULT);
+		generate_flat_block(**cached, origin, lod, cached_block);
+		generate_flat_block(**exact, origin, lod, exact_block);
+		for (int z = 0; z < 16; ++z) {
+			for (int x = 0; x < 16; ++x) {
+				const float c = cached_block.get_voxel_f(x, 0, z, VoxelBuffer::CHANNEL_SDF);
+				const float e = exact_block.get_voxel_f(x, 0, z, VoxelBuffer::CHANNEL_SDF);
+				if (lod <= 1) {
+					// Cached: same values as the series path, which always runs at LOD 0
+					const float px = float(origin.x + (x << lod));
+					const float pz = float(origin.z + (z << lod));
+					ZN_TEST_ASSERT(c == sample_generator(**cached, px, pz));
+					cache_differs_from_exact = cache_differs_from_exact || std::abs(c - e) > 1e-4f;
+				} else {
+					// Beyond max_cached_lod: the function itself
+					ZN_TEST_ASSERT(std::abs(c - e) <= 1e-5f * (1.f + std::abs(e)));
+				}
+			}
+		}
+	}
+	ZN_TEST_ASSERT(cache_differs_from_exact);
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_max_cached_lod_zero_and_eight() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+	// max_cached_lod 0: LOD 1 is already exact
+	{
+		Ref<VoxelGeneratorGraph> cached = make_offset_generator(inner, true, 0);
+		Ref<VoxelGeneratorGraph> exact = make_offset_generator(inner, false, 0);
+		ZN_TEST_ASSERT(cached->compile(true).success);
+		ZN_TEST_ASSERT(exact->compile(true).success);
+		VoxelBuffer a(VoxelBuffer::ALLOCATOR_DEFAULT);
+		VoxelBuffer b(VoxelBuffer::ALLOCATOR_DEFAULT);
+		generate_flat_block(**cached, Vector3i(-40, 0, 24), 1, a);
+		generate_flat_block(**exact, Vector3i(-40, 0, 24), 1, b);
+		for (int z = 0; z < 16; ++z) {
+			for (int x = 0; x < 16; ++x) {
+				const float c = a.get_voxel_f(x, 0, z, VoxelBuffer::CHANNEL_SDF);
+				const float e = b.get_voxel_f(x, 0, z, VoxelBuffer::CHANNEL_SDF);
+				ZN_TEST_ASSERT(std::abs(c - e) <= 1e-5f * (1.f + std::abs(e)));
+			}
+		}
+	}
+	// max_cached_lod 8: LOD 3 still goes through the cache
+	{
+		Ref<VoxelGeneratorGraph> cached = make_offset_generator(inner, true, 8);
+		ZN_TEST_ASSERT(cached->compile(true).success);
+		VoxelBuffer a(VoxelBuffer::ALLOCATOR_DEFAULT);
+		generate_flat_block(**cached, Vector3i(-40, 0, 24), 3, a);
+		for (int z = 0; z < 16; ++z) {
+			for (int x = 0; x < 16; ++x) {
+				const float px = float(-40 + (x << 3));
+				const float pz = float(24 + (z << 3));
+				ZN_TEST_ASSERT(a.get_voxel_f(x, 0, z, VoxelBuffer::CHANNEL_SDF) == sample_generator(**cached, px, pz));
+			}
+		}
+	}
+}
+
+// Requirements: WRLD-36
+void test_voxel_graph_lod_hook_keeps_results_without_cached_2d() {
+	// SDF = 0.05 * x + z - y, no Cached2D node
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	generator->set_sdf_clip_threshold(1.0e9f);
+	Ref<VoxelGraphFunction> g = generator->get_main_function();
+	const uint32_t n_x = g->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_y = g->create_node(VoxelGraphFunction::NODE_INPUT_Y, Vector2());
+	const uint32_t n_z = g->create_node(VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+	const uint32_t n_mul = g->create_node(VoxelGraphFunction::NODE_MULTIPLY, Vector2());
+	const uint32_t n_add = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	const uint32_t n_sub = g->create_node(VoxelGraphFunction::NODE_SUBTRACT, Vector2());
+	const uint32_t n_out = g->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	g->set_node_default_input(n_mul, 1, 0.05f);
+	g->add_connection(n_x, 0, n_mul, 0);
+	g->add_connection(n_mul, 0, n_add, 0);
+	g->add_connection(n_z, 0, n_add, 1);
+	g->add_connection(n_add, 0, n_sub, 0);
+	g->add_connection(n_y, 0, n_sub, 1);
+	g->add_connection(n_sub, 0, n_out, 0);
+	ZN_TEST_ASSERT(generator->compile(true).success);
+
+	const Vector3i origin(-40, 8, 24);
+	for (int lod = 0; lod <= 4; ++lod) {
+		VoxelBuffer block(VoxelBuffer::ALLOCATOR_DEFAULT);
+		generate_flat_block(**generator, origin, lod, block);
+		for (int y = 0; y < 16; ++y) {
+			for (int z = 0; z < 16; ++z) {
+				for (int x = 0; x < 16; ++x) {
+					const float px = float(origin.x + (x << lod));
+					const float py = float(origin.y + (y << lod));
+					const float pz = float(origin.z + (z << lod));
+					const float expected = 0.05f * px + pz - py;
+					ZN_TEST_ASSERT(std::abs(block.get_voxel_f(x, y, z, VoxelBuffer::CHANNEL_SDF) - expected) <= 1e-5f);
+				}
+			}
+		}
+	}
+}
+
+// Requirements: WRLD-36
+void test_cached_2d_node_range_is_sound_at_every_lod() {
+	uint32_t z_factor_node;
+	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+	Ref<VoxelGeneratorGraph> cached = make_offset_generator(inner, true, 1);
+	// Default clip threshold: blocks entirely beyond it are filled uniformly, using the range analysis
+	cached->set_sdf_clip_threshold(1.5f);
+	ZN_TEST_ASSERT(cached->compile(true).success);
+	Ref<VoxelGeneratorGraph> exact = make_offset_generator(inner, false, 0);
+	exact->set_sdf_clip_threshold(1.5f);
+	ZN_TEST_ASSERT(exact->compile(true).success);
+
+	// Away from the origin the function is far from 0, so most blocks are uniform: both generators must agree on that
+	const Vector3i origins[] = { Vector3i(-40, 0, 24), Vector3i(100, 0, -300), Vector3i(0, 0, 0) };
+	for (const Vector3i &origin : origins) {
+		for (int lod = 0; lod <= 3; ++lod) {
+			VoxelBuffer a(VoxelBuffer::ALLOCATOR_DEFAULT);
+			VoxelBuffer b(VoxelBuffer::ALLOCATOR_DEFAULT);
+			a.create(16, 16, 16);
+			b.create(16, 16, 16);
+			a.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_32_BIT);
+			b.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_32_BIT);
+			cached->generate_block(VoxelGenerator::VoxelQueryData{ a, origin, uint32_t(lod) });
+			exact->generate_block(VoxelGenerator::VoxelQueryData{ b, origin, uint32_t(lod) });
+			// Both agree on which side of the clip threshold each voxel is (the cache error is far below 1.5)
+			for (int z = 0; z < 16; ++z) {
+				for (int x = 0; x < 16; ++x) {
+					const float c = a.get_voxel_f(x, 0, z, VoxelBuffer::CHANNEL_SDF);
+					const float e = b.get_voxel_f(x, 0, z, VoxelBuffer::CHANNEL_SDF);
+					ZN_TEST_ASSERT(std::abs(e) > 1.5f ? std::abs(c) > 1.5f - 0.2f : std::abs(c - e) < 0.2f);
+				}
+			}
+		}
 	}
 }
 
@@ -441,20 +895,39 @@ void test_cached_2d_node_rejects_invalid_setup() {
 
 	// Null function: the generic compiler rejects null object parameters before compile_func runs
 	{
-		Ref<VoxelGeneratorGraph> generator = make_cached_generator(Ref<VoxelGraphFunction>(), 0.5f, 65536, cached_node);
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(Ref<VoxelGraphFunction>(), 0.07f, 1, cached_node);
 		check_compile_error(**generator, cached_node, "does not inherit Resource");
 	}
-	// Spacing must be finite and above 0
+	// Tolerance must be finite and above 0
 	{
-		Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
-		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.f, 65536, cached_node);
-		check_compile_error(**generator, cached_node, "spacing must be a finite number above 0");
+		const float bad[] = { 0.f, -0.5f, NAN, INFINITY };
+		for (float tolerance : bad) {
+			Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+			Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, tolerance, 1, cached_node);
+			check_compile_error(**generator, cached_node, "tolerance must be a finite number above 0");
+		}
 	}
-	// max_tiles must be at least 16
+	// Level, memory and LOD limits
 	{
-		Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
-		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 8, cached_node);
-		check_compile_error(**generator, cached_node, "max_tiles must be at least 16");
+		struct Case {
+			uint32_t param;
+			int value;
+			const char *message;
+		};
+		const Case cases[] = {
+			{ 2, 5, "max_level must be between 0 and 4" },
+			{ 2, -1, "max_level must be between 0 and 4" },
+			{ 3, 3, "max_memory_mib must be between 4 and 65536" },
+			{ 3, 70000, "max_memory_mib must be between 4 and 65536" },
+			{ 4, -1, "max_cached_lod must be between 0 and 8" },
+			{ 4, 9, "max_cached_lod must be between 0 and 8" },
+		};
+		for (const Case &c : cases) {
+			Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
+			Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
+			generator->get_main_function()->set_node_param(cached_node, c.param, c.value);
+			check_compile_error(**generator, cached_node, c.message);
+		}
 	}
 	// Inputs in the wrong order
 	{
@@ -465,7 +938,7 @@ void test_cached_2d_node_rejects_invalid_setup() {
 		StdVector<VoxelGraphFunction::Port> outs;
 		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
 		inner->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 2), Span<const VoxelGraphFunction::Port>(outs.data(), 1));
-		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 		check_compile_error(**generator, cached_node, shape_message);
 	}
 	// Two outputs
@@ -478,7 +951,7 @@ void test_cached_2d_node_rejects_invalid_setup() {
 		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
 		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_TYPE, ""));
 		inner->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 2), Span<const VoxelGraphFunction::Port>(outs.data(), 2));
-		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 		check_compile_error(**generator, cached_node, shape_message);
 	}
 	// Three inputs
@@ -491,7 +964,7 @@ void test_cached_2d_node_rejects_invalid_setup() {
 		StdVector<VoxelGraphFunction::Port> outs;
 		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
 		inner->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 3), Span<const VoxelGraphFunction::Port>(outs.data(), 1));
-		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 		check_compile_error(**generator, cached_node, shape_message);
 	}
 	// InputY used inside the function
@@ -511,7 +984,7 @@ void test_cached_2d_node_rejects_invalid_setup() {
 		StdVector<VoxelGraphFunction::Port> outs;
 		outs.push_back(VoxelGraphFunction::Port(VoxelGraphFunction::NODE_OUTPUT_SDF, ""));
 		inner->set_io_definitions(Span<const VoxelGraphFunction::Port>(ins.data(), 2), Span<const VoxelGraphFunction::Port>(outs.data(), 1));
-		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 		check_compile_error(**generator, cached_node, "only InputX and InputZ may be used");
 	}
 	// Nested Cached2D
@@ -524,13 +997,12 @@ void test_cached_2d_node_rejects_invalid_setup() {
 		const uint32_t n_c = inner->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
 		const uint32_t n_out = inner->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
 		inner->set_node_param(n_c, 0, quad);
-		inner->set_node_param(n_c, 1, 0.5f);
-		inner->set_node_param(n_c, 2, 65536);
+		inner->set_node_param(n_c, 1, 0.07f);
 		inner->add_connection(n_x, 0, n_c, 0);
 		inner->add_connection(n_z, 0, n_c, 1);
 		inner->add_connection(n_c, 0, n_out, 0);
 		inner->auto_pick_inputs_and_outputs();
-		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+		Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 		check_compile_error(**generator, cached_node, "nested Cached2D is not supported");
 	}
 }
@@ -551,7 +1023,7 @@ void test_cached_2d_node_reports_inner_compile_error() {
 	inner->auto_pick_inputs_and_outputs();
 
 	uint32_t cached_node;
-	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 	const CompilationResult result = generator->compile(true);
 	ZN_TEST_ASSERT(!result.success);
 	ZN_TEST_ASSERT(result.node_id == int(cached_node));
@@ -564,7 +1036,7 @@ void test_cached_2d_node_recompile_applies_function_edit() {
 	uint32_t z_factor_node;
 	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
 	uint32_t cached_node;
-	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 1.f, 65536, cached_node);
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 	ZN_TEST_ASSERT(generator->compile(true).success);
 	ZN_TEST_ASSERT(sample_generator(**generator, 2.f, 3.f) == 13.f);
 
@@ -607,7 +1079,7 @@ void test_cached_2d_node_save_load() {
 	uint32_t z_factor_node;
 	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
 	uint32_t cached_node;
-	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 	ZN_TEST_ASSERT(generator->compile(true).success);
 
 	Ref<VoxelGeneratorGraph> loaded;
@@ -628,7 +1100,7 @@ void test_cached_2d_node_range_is_sound() {
 	uint32_t z_factor_node;
 	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
 	uint32_t cached_node;
-	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+	Ref<VoxelGeneratorGraph> generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 	ZN_TEST_ASSERT(generator->compile(true).success);
 
 	// Small box: node range. Huge box: falls back to the analysis of the inner function.
@@ -685,9 +1157,9 @@ void test_cached_2d_node_multiple_and_constant() {
 	const uint32_t n_add = g->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
 	const uint32_t n_out = g->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
 	g->set_node_param(n_c1, 0, quad);
-	g->set_node_param(n_c1, 1, 1.f);
+	g->set_node_param(n_c1, 1, 0.07f);
 	g->set_node_param(n_c2, 0, constant);
-	g->set_node_param(n_c2, 1, 0.5f);
+	g->set_node_param(n_c2, 1, 0.07f);
 	g->add_connection(n_x, 0, n_c1, 0);
 	g->add_connection(n_z, 0, n_c1, 1);
 	g->add_connection(n_x, 0, n_c2, 0);
@@ -700,22 +1172,22 @@ void test_cached_2d_node_multiple_and_constant() {
 	// The quadratic node has spacing 1, so these samples are lattice points where its value is exact
 	const float samples[][2] = { { 2.f, 3.f }, { -1.f, 0.f }, { 0.f, -2.f } };
 	for (const auto &p : samples) {
-		const float expected = test_function(p[0], p[1]) + 2.5f;
+		const float expected = p[0] * p[0] + 3.f * p[1] + 2.5f;
 		ZN_TEST_ASSERT(std::abs(sample_generator(**generator, p[0], p[1]) - expected) < 1e-5f);
 	}
 }
 
 // Requirements: WRLD-36
 void test_cached_2d_node_block_order_independent() {
-	const float spacing = 0.5f;
+	const float tolerance = 0.07f;
 	uint32_t z_factor_node_a;
 	uint32_t z_factor_node_b;
 	Ref<VoxelGraphFunction> inner_a = make_quadratic_function(3.f, z_factor_node_a);
 	Ref<VoxelGraphFunction> inner_b = make_quadratic_function(3.f, z_factor_node_b);
 	uint32_t cached_a;
 	uint32_t cached_b;
-	Ref<VoxelGeneratorGraph> forward = make_cached_generator(inner_a, spacing, 65536, cached_a);
-	Ref<VoxelGeneratorGraph> reversed = make_cached_generator(inner_b, spacing, 65536, cached_b);
+	Ref<VoxelGeneratorGraph> forward = make_cached_generator(inner_a, tolerance, 1, cached_a);
+	Ref<VoxelGeneratorGraph> reversed = make_cached_generator(inner_b, tolerance, 1, cached_b);
 	ZN_TEST_ASSERT(forward->compile(true).success);
 	ZN_TEST_ASSERT(reversed->compile(true).success);
 
@@ -786,7 +1258,7 @@ void test_cached_2d_node_shader_equals_function_expansion() {
 	Ref<VoxelGraphFunction> inner = make_quadratic_function(3.f, z_factor_node);
 
 	uint32_t cached_node;
-	Ref<VoxelGeneratorGraph> cached_generator = make_cached_generator(inner, 0.5f, 65536, cached_node);
+	Ref<VoxelGeneratorGraph> cached_generator = make_cached_generator(inner, 0.07f, 1, cached_node);
 
 	// Same inner function called through a plain function node
 	Ref<VoxelGeneratorGraph> direct_generator;
@@ -822,7 +1294,7 @@ void test_cached_2d_node_shader_inside_function() {
 	const uint32_t w_cached = wrapper->create_node(VoxelGraphFunction::NODE_CACHED_2D, Vector2());
 	const uint32_t w_out = wrapper->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
 	wrapper->set_node_param(w_cached, 0, inner);
-	wrapper->set_node_param(w_cached, 1, 0.5f);
+	wrapper->set_node_param(w_cached, 1, 0.07f);
 	wrapper->add_connection(w_x, 0, w_cached, 0);
 	wrapper->add_connection(w_z, 0, w_cached, 1);
 	wrapper->add_connection(w_cached, 0, w_out, 0);
