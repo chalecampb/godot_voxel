@@ -164,7 +164,6 @@ private:
 	Vector2 _b_debug_analyze_range(Vector3 min_pos, Vector3 max_pos) const;
 	Dictionary _b_compile();
 	static Dictionary _b_get_cached_2d_stats();
-	static void _b_set_cached_2d_tuning(int flags);
 	static void _b_reset_cached_2d_stats();
 	float _b_debug_measure_microseconds_per_voxel(bool singular);
 #ifdef TOOLS_ENABLED

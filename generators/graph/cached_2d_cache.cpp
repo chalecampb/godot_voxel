@@ -23,7 +23,6 @@ std::atomic<uint64_t> g_second_stage_runs[LEVEL_COUNT];
 std::atomic<uint64_t> g_second_stage_skips[LEVEL_COUNT];
 std::atomic<uint64_t> g_sparse_accepts{ 0 };
 std::atomic<uint64_t> g_sparse_escalations{ 0 };
-std::atomic<int> g_tuning{ 0 };
 
 void add_live_bytes(size_t bytes) {
 	const uint64_t now = g_live_bytes.fetch_add(bytes) + bytes;
@@ -172,12 +171,6 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 
 	const float ox = float(int64_t(tx) * TILE);
 	const float oz = float(int64_t(tz) * TILE);
-	const int tuning = g_tuning.load();
-	const bool reuse_centres = (tuning & TUNE_REUSE_CENTRES) != 0;
-	const bool adaptive_second_stage = (tuning & TUNE_ADAPTIVE_SECOND_STAGE) != 0;
-	const bool sparse_level_0 = (tuning & TUNE_SPARSE_LEVEL_0) != 0;
-	const bool sparse_all_levels = (tuning & TUNE_SPARSE_ALL_LEVELS) != 0;
-	const bool striped_finest_second_stage = (tuning & TUNE_STRIPED_FINEST_SECOND_STAGE) != 0;
 
 	const auto evaluate_points = [&]() {
 		out.resize(xs.size());
@@ -285,9 +278,6 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 		return ok;
 	};
 	bool sparse_accepted = false;
-	if (sparse_level_0 && _params.max_level >= 1) {
-		sparse_accepted = sparse_check(0, coarse);
-	}
 
 	// Centres of the cells of the current fine lattice, kept when the second stage evaluated them and the check
 	// failed: the next level needs exactly those positions.
@@ -296,7 +286,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 
 	// Refine while the nodes halfway between the current ones are not well predicted by interpolation
 	while (!sparse_accepted && level < _params.max_level) {
-		if (level > 0 && sparse_all_levels && sparse_check(level, coarse)) {
+		if (level > 0 && sparse_check(level, coarse)) {
 			sparse_accepted = true;
 			break;
 		}
@@ -304,7 +294,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 		const int nf = n * 2;
 		const float hf = 1.f / float(1 << (level + 1));
 		StdVector<float> fine(size_t(nf + 1) * size_t(nf + 1));
-		const bool have_centres = reuse_centres && centres_cells * 2 == nf && !centres.empty();
+		const bool have_centres = centres_cells * 2 == nf && !centres.empty();
 		const auto is_reused_centre = [have_centres](int i, int j) { return have_centres && (i & 1) != 0 && (j & 1) != 0; };
 
 		xs.clear();
@@ -373,7 +363,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 			}
 		}
 		if (accepted) {
-			if (adaptive_second_stage && max_error < 0.25f * _params.tolerance) {
+			if (max_error < 0.25f * _params.tolerance) {
 				g_second_stage_skips[level].fetch_add(1);
 			} else {
 				g_second_stage_runs[level].fetch_add(1);
@@ -382,7 +372,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 				const int cells = nf;
 				// At the finest lattice the cells are 1/16 m wide, so a diagonal stripe of a quarter of the cells
 				// still crosses every feature wider than four cells in both directions.
-				const bool stripe = striped_finest_second_stage && level + 1 >= _params.max_level;
+				const bool stripe = level + 1 >= _params.max_level;
 				xs.clear();
 				zs.clear();
 				for (int b = 0; b < cells; ++b) {
@@ -417,7 +407,7 @@ std::shared_ptr<const Cached2DCache::Tile> Cached2DCache::build_raw_tile(int32_t
 						}
 					}
 				}
-				if (!accepted && reuse_centres && !stripe) {
+				if (!accepted && !stripe) {
 					centres = out;
 					centres_cells = cells;
 				}
@@ -725,8 +715,5 @@ void Cached2DCache::reset_global_peak() {
 	g_sparse_escalations.store(0);
 }
 
-void Cached2DCache::set_tuning(int flags) {
-	g_tuning.store(flags);
-}
 
 } // namespace zylann::voxel::pg

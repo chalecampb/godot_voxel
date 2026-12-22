@@ -2488,9 +2488,6 @@ Dictionary VoxelGeneratorGraph::_b_get_cached_2d_stats() {
 	return d;
 }
 
-void VoxelGeneratorGraph::_b_set_cached_2d_tuning(int flags) {
-	pg::Cached2DCache::set_tuning(flags);
-}
 
 // Resets the counters and sets the peak to the current live size.
 void VoxelGeneratorGraph::_b_reset_cached_2d_stats() {
@@ -2566,9 +2563,6 @@ void VoxelGeneratorGraph::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_texture_mode"), &Self::get_texture_mode);
 
 	ClassDB::bind_method(D_METHOD("compile"), &Self::_b_compile);
-	ClassDB::bind_static_method(
-			"VoxelGeneratorGraph", D_METHOD("set_cached_2d_tuning", "flags"), &Self::_b_set_cached_2d_tuning
-	);
 	ClassDB::bind_static_method(
 			"VoxelGeneratorGraph", D_METHOD("get_cached_2d_stats"), &Self::_b_get_cached_2d_stats
 	);
