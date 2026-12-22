@@ -2832,9 +2832,7 @@ bool VoxelLodTerrain::get_generator_use_gpu() const {
 }
 
 // STUB (tests first)
-void VoxelLodTerrain::set_generator_gpu_min_lod(const int lod_index) {
-	ZN_UNUSED(lod_index);
-}
+void VoxelLodTerrain::set_generator_gpu_min_lod(const int) {}
 
 int VoxelLodTerrain::get_generator_gpu_min_lod() const {
 	return 0;
