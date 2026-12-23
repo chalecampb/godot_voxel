@@ -4045,7 +4045,7 @@ void test_voxel_graph_merge_equivalences_matches_pairwise_reference() {
 		make_merge_test_node(graph, CONSTANT, { object2 }, 0);
 		make_merge_test_node(graph, CONSTANT, { String("a") }, 0);
 		make_merge_test_node(graph, CONSTANT, { StringName("a") }, 0);
-		// 0.0/-0.0, both NaNs, the two signed-zero vectors, the arrays and the shared object merge. Everything else stays.
+		// 0.0/-0.0, both NaNs, the two signed-zero vectors, the arrays and the shared object merge; nothing else does
 		ZN_TEST_ASSERT(check_merge_matches_pairwise(graph) == 5);
 	}
 	{
