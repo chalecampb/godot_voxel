@@ -6,6 +6,7 @@
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_blocky_model_mesh.h"
 #include "../../storage/voxel_data.h"
+#include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/image.h"
 #include "../../util/testing/test_macros.h"
 #include "test_util.h"
@@ -364,6 +365,25 @@ void test_sdf_hemisphere() {
 	ZN_TEST_ASSERT(shape(Vector3f(0, 0.5, 0)) > 0);
 	ZN_TEST_ASSERT(shape(Vector3f(0, -0.5, 0)) < 0);
 	ZN_TEST_ASSERT(shape(Vector3f(2, 0, 0)) > 0);
+}
+
+void test_sdf_buffer_shape_thin() {
+	// Baking a thin mesh can produce a buffer with only one cell along an axis
+	const Vector3i sizes[] = { Vector3i(1, 4, 4), Vector3i(4, 1, 4), Vector3i(4, 4, 1), Vector3i(1, 1, 1) };
+	for (const Vector3i size : sizes) {
+		StdVector<float> samples;
+		samples.resize(Vector3iUtil::get_volume_u64(size), 2.f);
+
+		ops::SdfBufferShape shape;
+		shape.buffer = to_span(samples);
+		shape.buffer_size = size;
+		shape.isolevel = 0.f;
+		shape.sdf_scale = 1.f;
+
+		// Would crash if samples were accessed out of bounds
+		ZN_TEST_ASSERT(Math::is_equal_approx(shape(Vector3f()), 2.f));
+		ZN_TEST_ASSERT(Math::is_equal_approx(shape(to_vec3f(size) - Vector3f(0.1f)), 2.f));
+	}
 }
 
 } // namespace zylann::voxel::tests
