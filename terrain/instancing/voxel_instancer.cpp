@@ -1950,6 +1950,8 @@ void VoxelInstancer::create_render_blocks(
 	));
 
 	task->request_id = request_id;
+	// Every block created above waits for a result
+	task->layer_ids = lod.layers;
 
 	VoxelEngine::get_singleton().push_async_io_task(task);
 }
