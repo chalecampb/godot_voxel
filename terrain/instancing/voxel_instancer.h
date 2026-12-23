@@ -106,6 +106,9 @@ public:
 	// Read-only. Returns world-space Transform3D of every instance of the layer whose origin is inside the area.
 	// Works with any renderer, including the dummy (headless) one. Main thread only.
 	Array query_instance_transforms(const int layer_id, const AABB area_world) const;
+	// True while a block of the layer overlapping the area still awaits its instances. Says nothing about areas whose
+	// terrain is not meshed yet (see `VoxelLodTerrain::is_area_meshed`). Main thread only.
+	bool has_pending_blocks(const int layer_id, const AABB area_world) const;
 	// Exclusion volumes. Instances whose origin is inside a volume are not published. Volumes are in the local space
 	// of the instancer and are copied when set. These methods must be called from the main thread.
 

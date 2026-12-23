@@ -97,6 +97,17 @@
 				Returns the number of blocks waiting to be refreshed after a change of exclusion volumes, plus the blocks currently being generated again because of it. It is zero when all blocks reflect the current volumes.
 			</description>
 		</method>
+		<method name="has_pending_blocks" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="layer_id" type="int" />
+			<param index="1" name="area_world" type="AABB" />
+			<description>
+				Returns [code]true[/code] while a block of the layer [param layer_id] overlapping [param area_world] is still waiting for its instances, so [method query_instance_transforms] would be incomplete there. A block sharing only a face with the area does not count.
+				This only covers blocks which exist. Blocks are created when terrain meshes load, so check the area with [method VoxelLodTerrain.is_area_meshed] at the LOD of the layer as well: the instances of an area are complete when it is meshed and has no pending blocks. A meshed area with no surface is complete and empty. Areas outside the loaded terrain, including above or below it, are not meshed.
+				An unknown [param layer_id] reports an error and returns [code]true[/code].
+				Must be called from the main thread.
+			</description>
+		</method>
 		<method name="query_instance_transforms" qualifiers="const">
 			<return type="Array" />
 			<param index="0" name="layer_id" type="int" />

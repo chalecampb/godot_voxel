@@ -61,6 +61,8 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 	};
 
 	StdVector<Layer> layers;
+	// Layers whose result will be posted by a generation task
+	StdVector<int> delegated_layer_ids;
 
 	// Try loading saved blocks
 	if (_stream.is_valid()) {
@@ -219,7 +221,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 							return layer.id == layer_id;
 						})) {
 						layer_index = layers.size();
-						layers.push_back(Layer());
+						Layer new_layer;
+						new_layer.id = layer_id;
+						layers.push_back(new_layer);
 					}
 
 					Layer &layer = layers[layer_index];
@@ -229,8 +233,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 					}
 
 					PackedVector3Array vertices = _mesh_arrays[ArrayMesh::ARRAY_VERTEX];
+					PackedVector3Array normals = _mesh_arrays[ArrayMesh::ARRAY_NORMAL];
 
-					if (vertices.size() != 0) {
+					if (vertices.size() != 0 && normals.size() != 0) {
 						// Trigger a separate task because it may run in parallel, while the current one may not (until
 						// we figure out how to make VoxelStream I/Os parallel enough)
 						GenerateInstancesBlockTask *task = ZN_NEW(GenerateInstancesBlockTask);
@@ -250,16 +255,29 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 						task->output_queue = _output_queue;
 
 						task_scheduler.push_main_task(task);
-					}
 
-					// We delegated the rest of loading to another task so we remove it from our list.
-					layers[layer_index] = std::move(layers.back());
-					layers.pop_back();
+						// We delegated the rest of loading to another task so we remove it from our list.
+						delegated_layer_ids.push_back(layer_id);
+						layers[layer_index] = std::move(layers.back());
+						layers.pop_back();
+					}
 				}
 			}
 
 			task_scheduler.flush();
 		}
+	}
+
+	// Blocks of layers with no saved data and nothing to generate (no generator, or no surface) still wait for a result
+	for (const int layer_id : layer_ids) {
+		size_t index;
+		if (find(to_span_const(layers), index, [layer_id](const Layer &layer) { return layer.id == layer_id; }) ||
+			find(to_span_const(delegated_layer_ids), index, [layer_id](const int id) { return id == layer_id; })) {
+			continue;
+		}
+		Layer layer;
+		layer.id = layer_id;
+		layers.push_back(layer);
 	}
 
 	// Post results
@@ -272,7 +290,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 		o.render_block_position = _render_grid_position;
 		o.transforms = std::move(layer.transforms);
 		{
-			MutexLock(_output_queue->mutex);
+			MutexLock mlock(_output_queue->mutex);
 			_output_queue->results.push_back(std::move(o));
 		}
 	}

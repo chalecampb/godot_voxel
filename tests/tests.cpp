@@ -183,6 +183,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_multimesh_decode_clamps_count_to_buffer);
 	VOXEL_TEST(test_multimesh_query_applies_block_transform);
 	VOXEL_TEST(test_multimesh_query_area_filter);
+	VOXEL_TEST(test_instancer_pending_block_in_area);
+	VOXEL_TEST(test_instancer_pending_block_in_area_transform);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 	VOXEL_TEST(test_instancer_exclusion_membership);
 	VOXEL_TEST(test_instancer_exclusion_index_cells);
