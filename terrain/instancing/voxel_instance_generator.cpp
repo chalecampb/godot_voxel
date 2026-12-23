@@ -58,7 +58,10 @@ void snap_surface_points_from_generator_sdf(
 		// Precalculated bounds within which input points are located. Does not have to be exact. Used for optimizing
 		// generator queries.
 		const Vector3f chunk_min_pos,
-		const Vector3f chunk_max_pos
+		const Vector3f chunk_max_pos,
+		// If not null, receives in ascending order the indices of the points for which no surface with air above and
+		// solid below was found. Those points are left where they were.
+		StdVector<unsigned int> *out_misses
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -134,16 +137,20 @@ void snap_surface_points_from_generator_sdf(
 	for (unsigned int i = 0; i < positions.size(); ++i) {
 		Span<const float> sd_samples = to_span_from_position_and_size(sd_buffer, i * sample_count, sample_count);
 
-		bool s0 = sd_samples[0] >= 0.f;
+		bool has_solid_below = sd_samples[0] < 0.f;
 		int zero_cross_index = -1;
 
 		// Find two samples where the sign becomes positive
 		for (unsigned int j = 1; j < sd_samples.size(); ++j) {
 			const float sd = sd_samples[j];
-			const bool s1 = sd >= 0.f;
-			if (s0 != s1 && sd > 0.f) {
+			if (has_solid_below && sd > 0.f) {
 				zero_cross_index = j;
 				break;
+			}
+			// When misses are removed, also find surfaces above samples which start in air. Otherwise only the lowest
+			// sample tells whether there is solid below, as before.
+			if (out_misses != nullptr && sd < 0.f) {
+				has_solid_below = true;
 			}
 		}
 
@@ -167,16 +174,19 @@ void snap_surface_points_from_generator_sdf(
 
 			// ++debug_hits;
 			//
+		} else if (out_misses != nullptr) {
+			out_misses->push_back(i);
+
 		} else {
 			// The instance is either buried, floating beyond the search distance, or spawned in a gap so small that
 			// samples were not precise enough to find it.
 			// Fallback to the smallest sample to approach it.
-			float min_sd = sd_samples[0];
+			float min_sd = Math::abs(sd_samples[0]);
 			unsigned int min_index = 0;
 			for (unsigned int j = 1; j < sd_samples.size(); ++j) {
 				const float sd = sd_samples[j];
 				if (Math::abs(sd) < min_sd) {
-					min_sd = sd;
+					min_sd = Math::abs(sd);
 					min_index = j;
 				}
 			}
@@ -185,7 +195,6 @@ void snap_surface_points_from_generator_sdf(
 			positions[i] = positions[i] + (offset_distance_from_min - search_distance) * normals[i];
 
 			// ++debug_misses;
-			// TODO Consider removing it?
 		}
 	}
 
@@ -1259,6 +1268,8 @@ void VoxelInstanceGenerator::generate_transforms(
 		const Vector3f min_pos = to_vec3f(mesh_block_origin_d);
 		const Vector3f max_pos = min_pos + Vector3f(block_size);
 
+		StdVector<unsigned int> misses;
+
 		snap_surface_points_from_generator_sdf(
 				to_span(vertex_cache),
 				to_span(normal_cache),
@@ -1267,8 +1278,19 @@ void VoxelInstanceGenerator::generate_transforms(
 				_gen_sdf_snap_settings.search_distance,
 				_gen_sdf_snap_settings.sample_count,
 				min_pos,
-				max_pos
+				max_pos,
+				_gen_sdf_snap_settings.discard_misses ? &misses : nullptr
 		);
+
+		// From the last one, so removing does not move a point that is still to be removed
+		for (size_t miss_index = misses.size(); miss_index > 0; --miss_index) {
+			const unsigned int i = misses[miss_index - 1];
+			unordered_remove(vertex_cache, i);
+			unordered_remove(normal_cache, i);
+			if (use_noise) {
+				unordered_remove(noise_cache, i);
+			}
+		}
 	}
 
 	const float vertical_alignment = _vertical_alignment;
@@ -1889,6 +1911,18 @@ int VoxelInstanceGenerator::get_snap_to_generator_sdf_sample_count() const {
 	return _gen_sdf_snap_settings.sample_count;
 }
 
+void VoxelInstanceGenerator::set_snap_to_generator_sdf_discard_misses(bool discard) {
+	if (_gen_sdf_snap_settings.discard_misses == discard) {
+		return;
+	}
+	_gen_sdf_snap_settings.discard_misses = discard;
+	emit_changed();
+}
+
+bool VoxelInstanceGenerator::get_snap_to_generator_sdf_discard_misses() const {
+	return _gen_sdf_snap_settings.discard_misses;
+}
+
 PackedInt32Array VoxelInstanceGenerator::_b_get_voxel_material_filter_array() const {
 	const unsigned int bit_count = sizeof(_voxel_material_filter_mask) * 8;
 	PackedInt32Array array;
@@ -2115,6 +2149,14 @@ void VoxelInstanceGenerator::_bind_methods() {
 			D_METHOD("get_snap_to_generator_sdf_sample_count"), &Self::get_snap_to_generator_sdf_sample_count
 	);
 
+	ClassDB::bind_method(
+			D_METHOD("set_snap_to_generator_sdf_discard_misses", "discard"),
+			&Self::set_snap_to_generator_sdf_discard_misses
+	);
+	ClassDB::bind_method(
+			D_METHOD("get_snap_to_generator_sdf_discard_misses"), &Self::get_snap_to_generator_sdf_discard_misses
+	);
+
 	ADD_GROUP("Emission", "");
 
 	ADD_PROPERTY(
@@ -2291,6 +2333,12 @@ void VoxelInstanceGenerator::_bind_methods() {
 			PropertyInfo(Variant::INT, "snap_to_generator_sdf_sample_count", PROPERTY_HINT_RANGE, "2,16"),
 			"set_snap_to_generator_sdf_sample_count",
 			"get_snap_to_generator_sdf_sample_count"
+	);
+
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "snap_to_generator_sdf_discard_misses"),
+			"set_snap_to_generator_sdf_discard_misses",
+			"get_snap_to_generator_sdf_discard_misses"
 	);
 
 	BIND_ENUM_CONSTANT(EMIT_FROM_VERTICES);

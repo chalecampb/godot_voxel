@@ -167,6 +167,9 @@ public:
 	void set_snap_to_generator_sdf_sample_count(int new_sample_count);
 	int get_snap_to_generator_sdf_sample_count() const;
 
+	void set_snap_to_generator_sdf_discard_misses(bool discard);
+	bool get_snap_to_generator_sdf_discard_misses() const;
+
 	static inline int get_octant_index(const Vector3f pos, float half_block_size) {
 		return get_octant_index(pos.x > half_block_size, pos.y > half_block_size, pos.z > half_block_size);
 	}
@@ -220,6 +223,7 @@ private:
 
 	struct GeneratorSDFSnapSettings {
 		bool enabled = false;
+		bool discard_misses = false;
 		uint8_t sample_count = 2;
 		float search_distance = 1.f;
 	};
