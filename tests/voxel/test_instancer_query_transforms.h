@@ -5,6 +5,8 @@ namespace zylann::voxel::tests {
 
 void test_multimesh_query_applies_block_transform();
 void test_multimesh_query_area_filter();
+void test_instancer_pending_block_in_area();
+void test_instancer_pending_block_in_area_transform();
 
 } // namespace zylann::voxel::tests
 
