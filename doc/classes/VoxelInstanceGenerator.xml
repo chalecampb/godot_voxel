@@ -116,6 +116,9 @@
 		<member name="scale_distribution" type="int" setter="set_scale_distribution" getter="get_scale_distribution" enum="VoxelInstanceGenerator.Distribution" default="1">
 			Sets how random scales are distributed.
 		</member>
+		<member name="snap_to_generator_sdf_discard_misses" type="bool" setter="set_snap_to_generator_sdf_discard_misses" getter="get_snap_to_generator_sdf_discard_misses" default="false">
+			When enabled, instances for which snapping finds no ground (solid below, air above) within [member snap_to_generator_sdf_search_distance] are removed instead of being moved to the closest sample.
+		</member>
 		<member name="snap_to_generator_sdf_enabled" type="bool" setter="set_snap_to_generator_sdf_enabled" getter="get_snap_to_generator_sdf_enabled" default="false">
 			Enables snapping to generator SDF. The generator's SDF values will be queried to move instances along their normal to be closerr to ground. Can help reduce the occurrence of "floating" or "buried" instances when moving close to them. This requires the terrain's generator to support series generation. Side-effects: instances might become floating or buried when seen from far away; spawning might become less even.
 		</member>

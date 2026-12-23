@@ -365,6 +365,8 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_instance_generator_geometry_seeding_layer_decorrelation);
 	VOXEL_TEST(test_instance_generator_geometry_seeding_density);
 	VOXEL_TEST(test_instance_generator_geometry_seeding_modes);
+	VOXEL_TEST(test_instance_generator_sdf_snap_discard_misses);
+	VOXEL_TEST(test_instance_generator_sdf_snap_fallback_picks_nearest_sample);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
