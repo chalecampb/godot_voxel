@@ -1335,6 +1335,11 @@ void VoxelLodTerrain::process(float delta) {
 
 		apply_main_thread_update_tasks();
 
+		// The tasks scheduled by this update read the viewer list to decide their priority, and are cancelled when
+		// no viewer is close enough. `VoxelEngine` only refreshes that list when it processes, which may not have
+		// happened yet since a viewer was added (or at all, on the first frame), so refresh it here.
+		VoxelEngine::get_singleton().sync_viewers_task_priority_data();
+
 		// Copy viewers
 		{
 			VoxelLodTerrainUpdateData &update_data = *_update_data;
