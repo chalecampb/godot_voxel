@@ -8,6 +8,7 @@ void test_box_blur();
 void test_discord_soakil_copypaste();
 void test_sdf_hemisphere();
 void test_sdf_buffer_shape_thin();
+void test_sdf_buffer_shape_cell_centers();
 
 } // namespace zylann::voxel::tests
 

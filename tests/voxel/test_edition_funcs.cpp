@@ -386,4 +386,34 @@ void test_sdf_buffer_shape_thin() {
 	}
 }
 
+void test_sdf_buffer_shape_cell_centers() {
+	// Sampling at the center of a cell must return the value of that cell
+	const Vector3i size(4, 6, 5);
+	StdVector<float> samples;
+	samples.resize(Vector3iUtil::get_volume_u64(size));
+	for (unsigned int i = 0; i < samples.size(); ++i) {
+		samples[i] = (i * 7) % 23;
+	}
+
+	ops::SdfBufferShape shape;
+	shape.buffer = to_span(samples);
+	shape.buffer_size = size;
+	shape.isolevel = 0.f;
+	shape.sdf_scale = 1.f;
+
+	Vector3i pos;
+	for (pos.z = 0; pos.z < size.z; ++pos.z) {
+		for (pos.x = 0; pos.x < size.x; ++pos.x) {
+			for (pos.y = 0; pos.y < size.y; ++pos.y) {
+				const float expected = samples[Vector3iUtil::get_zxy_index(pos, size)];
+				ZN_TEST_ASSERT(Math::is_equal_approx(shape(to_vec3f(pos) + Vector3f(0.5f)), expected));
+			}
+		}
+	}
+
+	// Positions closer to the edges than the outermost samples are clamped
+	ZN_TEST_ASSERT(Math::is_equal_approx(shape(Vector3f()), samples[0]));
+	ZN_TEST_ASSERT(Math::is_equal_approx(shape(to_vec3f(size) - Vector3f(0.1f)), samples.back()));
+}
+
 } // namespace zylann::voxel::tests

@@ -22,8 +22,10 @@ namespace zylann::voxel {
 // Interpolates values from a 3D grid at a given position, using trilinear interpolation.
 // If the position is outside the grid, values are clamped.
 inline float interpolate_trilinear(Span<const float> grid, const Vector3i res, const Vector3f pos) {
-	const Vector3f pfi = math::floor(pos - Vector3f(0.5f));
-	const Vector3f pf = pos - pfi;
+	// Samples are at the center of cells
+	const Vector3f ps = pos - Vector3f(0.5f);
+	const Vector3f pfi = math::floor(ps);
+	const Vector3f pf = ps - pfi;
 
 	// Clamp each corner separately, so there can be less than 2 samples along an axis
 	const Vector3i pi(pfi.x, pfi.y, pfi.z);
