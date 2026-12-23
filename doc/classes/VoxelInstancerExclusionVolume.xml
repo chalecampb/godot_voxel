@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelInstancerExclusionVolume" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Region in which [VoxelInstancer] does not publish instances.
+	</brief_description>
+	<description>
+		Describes a region, in the local space of a [VoxelInstancer], that instances must stay out of. Add it with [method VoxelInstancer.set_exclusion_volume], which copies it. A point is inside the volume if it is within its boundary or on it. The point tested for an instance is its origin.
+		Three shapes are available. A sphere uses [member center] and [member radius]. A box uses [member center], [member half_extents] and [member yaw]. A vertical sector is a slice of a vertical cylinder: it uses [member center] (only X and Z), [member radius], [member direction_xz], [member half_angle], [member min_y] and [member max_y].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_bounds" qualifiers="const">
+			<return type="AABB" />
+			<description>
+				Returns an axis-aligned box that contains the whole volume. It can be slightly larger than the volume. Returns an empty box if the volume is not valid.
+			</description>
+		</method>
+		<method name="is_valid" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the volume can be used. This requires all values to be finite, a positive [member radius] (sphere and sector) or positive [member half_extents] (box), [member min_y] not greater than [member max_y] and a normalized [member direction_xz] (sector), a [member half_angle] in the range ]0, PI] (sector), and [member item_ids] with no negative value.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="center" type="Vector3" setter="set_center" getter="get_center" default="Vector3(0, 0, 0)">
+			Center of the volume, in the local space of the instancer.
+		</member>
+		<member name="direction_xz" type="Vector2" setter="set_direction_xz" getter="get_direction_xz" default="Vector2(1, 0)">
+			Direction the sector is centered on. X and Y correspond to the X and Z axes. Must be a unit vector. Only used by [constant SHAPE_VERTICAL_SECTOR].
+		</member>
+		<member name="half_angle" type="float" setter="set_half_angle" getter="get_half_angle" default="3.1415927">
+			Angle in radians between the direction and either side of the sector. [code]PI[/code] makes a full disc. Only used by [constant SHAPE_VERTICAL_SECTOR].
+		</member>
+		<member name="half_extents" type="Vector3" setter="set_half_extents" getter="get_half_extents" default="Vector3(0, 0, 0)">
+			Half of the size of the box. Only used by [constant SHAPE_BOX].
+		</member>
+		<member name="item_ids" type="PackedInt32Array" setter="set_item_ids" getter="get_item_ids" default="PackedInt32Array()">
+			IDs of the library items the volume applies to. If empty, it applies to all of them.
+		</member>
+		<member name="max_y" type="float" setter="set_max_y" getter="get_max_y" default="0.0">
+			Top of the sector, inclusive. Only used by [constant SHAPE_VERTICAL_SECTOR].
+		</member>
+		<member name="min_y" type="float" setter="set_min_y" getter="get_min_y" default="0.0">
+			Bottom of the sector, inclusive. Only used by [constant SHAPE_VERTICAL_SECTOR].
+		</member>
+		<member name="radius" type="float" setter="set_radius" getter="get_radius" default="0.0">
+			Radius of the sphere or the sector. Not used by [constant SHAPE_BOX].
+		</member>
+		<member name="shape" type="int" setter="set_shape" getter="get_shape" enum="VoxelInstancerExclusionVolume.Shape" default="0">
+			Shape of the volume.
+		</member>
+		<member name="yaw" type="float" setter="set_yaw" getter="get_yaw" default="0.0">
+			Rotation of the box around the local +Y axis, in radians. 0 keeps it aligned with the axes. Only used by [constant SHAPE_BOX].
+		</member>
+	</members>
+	<constants>
+		<constant name="SHAPE_SPHERE" value="0" enum="Shape">
+			Sphere defined by [member center] and [member radius].
+		</constant>
+		<constant name="SHAPE_BOX" value="1" enum="Shape">
+			Box defined by [member center], [member half_extents] and [member yaw].
+		</constant>
+		<constant name="SHAPE_VERTICAL_SECTOR" value="2" enum="Shape">
+			Slice of a vertical cylinder, defined by [member center], [member radius], [member direction_xz], [member half_angle], [member min_y] and [member max_y].
+		</constant>
+	</constants>
+</class>

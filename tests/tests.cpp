@@ -18,6 +18,7 @@
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_instancer_query_transforms.h"
+#include "voxel/test_instancer_exclusion.h"
 #include "voxel/test_multimesh_instance_decode.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
@@ -183,6 +184,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_multimesh_query_applies_block_transform);
 	VOXEL_TEST(test_multimesh_query_area_filter);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
+	VOXEL_TEST(test_instancer_exclusion_membership);
+	VOXEL_TEST(test_instancer_exclusion_index_cells);
+	VOXEL_TEST(test_instancer_exclusion_filter_preserves_order);
+	VOXEL_TEST(test_instancer_exclusion_refresh_queue);
+	VOXEL_TEST(test_instancer_exclusion_stale_result_rejected);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
