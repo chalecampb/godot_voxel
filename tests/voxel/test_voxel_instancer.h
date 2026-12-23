@@ -24,6 +24,7 @@ void test_instance_generator_max_slope_noise_with_falloff();
 void test_instance_generator_max_slope_noise_properties_round_trip();
 void test_instance_generator_sdf_snap_discard_misses();
 void test_instance_generator_sdf_snap_fallback_picks_nearest_sample();
+void test_instance_generator_sdf_snap_discard_misses_keeps_seeded_instances();
 
 } // namespace zylann::voxel::tests
 
