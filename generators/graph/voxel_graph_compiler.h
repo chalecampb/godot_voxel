@@ -34,6 +34,30 @@ inline bool has_cached_2d_signature(const VoxelGraphFunction &func) {
 			input_defs[1].type == VoxelGraphFunction::NODE_INPUT_Z && output_defs.size() == 1;
 }
 
+// The pieces of the equivalence merge pass of `expand_graph`, declared here for tests.
+struct NodePair {
+	uint32_t node1_id; // On node1's branch
+	uint32_t node2_id; // On node2's branch
+
+	inline bool operator==(const NodePair &other) const {
+		return node1_id == other.node1_id && node2_id == other.node2_id;
+	}
+
+	inline bool operator!=(const NodePair &other) const {
+		return node1_id != other.node1_id || node2_id != other.node2_id;
+	}
+};
+
+bool is_node_equivalent(
+		const ProgramGraph &graph,
+		const ProgramGraph::Node &node1,
+		const ProgramGraph::Node &node2,
+		StdVector<NodePair> &equivalences
+);
+// Removes node 2 and moves its output connections to node 1. The two nodes must have the same type.
+void merge_node(ProgramGraph &graph, uint32_t node1_id, uint32_t node2_id, GraphRemappingInfo *remap_info);
+void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info);
+
 // Pre-processes the graph and applies some optimizations before doing the main compilation pass.
 // This can involve some nodes getting removed or replaced with new ones.
 // If `expand_cached_2d` is true, Cached2D nodes are inlined as exact copies of their function (used for shaders).

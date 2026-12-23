@@ -7,6 +7,7 @@
 #include "../../generators/graph/image_range_grid.h"
 #include "../../generators/graph/image_utility.h"
 #include "../../generators/graph/node_type_db.h"
+#include "../../generators/graph/voxel_graph_compiler.h"
 #include "../../generators/graph/voxel_generator_graph.h"
 #include "../../generators/graph/voxel_graph_script_node.h"
 #include "../../storage/mixel4.h"
@@ -3828,6 +3829,275 @@ void test_interval_smooth_union_unbounded() {
 void test_voxel_graph_zero_times_unbounded_range() {
 	test_zero_times_unbounded_range_graph(false);
 	test_zero_times_unbounded_range_graph(true);
+}
+
+namespace {
+
+// The merge pass as it was before pairs got filtered by structural hash: compares every unique pair.
+void merge_equivalences_pairwise(ProgramGraph &graph, pg::GraphRemappingInfo *remap_info) {
+	StdVector<uint32_t> node_ids;
+	graph.get_node_ids(node_ids);
+	StdVector<pg::NodePair> equivalences;
+	for (unsigned int i = 0; i < node_ids.size(); ++i) {
+		const uint32_t node1_id = node_ids[i];
+		const ProgramGraph::Node *node1 = graph.try_get_node(node1_id);
+		if (node1 == nullptr) {
+			continue;
+		}
+		for (unsigned int j = i + 1; j < node_ids.size(); ++j) {
+			const ProgramGraph::Node *node2 = graph.try_get_node(node_ids[j]);
+			if (node2 == nullptr) {
+				continue;
+			}
+			equivalences.clear();
+			if (pg::is_node_equivalent(graph, *node1, *node2, equivalences)) {
+				for (const pg::NodePair equivalence : equivalences) {
+					pg::merge_node(graph, equivalence.node1_id, equivalence.node2_id, remap_info);
+				}
+				if (graph.try_get_node(node1_id) == nullptr) {
+					break;
+				}
+			}
+		}
+	}
+}
+
+// Synthetic nodes: the merge pass only looks at the instance's ports, parameters and name, not at its type specs.
+struct MergeTestNode {
+	uint32_t id;
+	unsigned int output_count;
+};
+
+MergeTestNode make_merge_test_node(
+		ProgramGraph &graph,
+		uint32_t type_id,
+		std::initializer_list<Variant> params,
+		unsigned int input_count,
+		unsigned int output_count = 1
+) {
+	ProgramGraph::Node *node = graph.create_node(type_id);
+	for (const Variant &param : params) {
+		node->params.push_back(param);
+	}
+	node->inputs.resize(input_count);
+	node->default_inputs.resize(input_count);
+	for (Variant &default_input : node->default_inputs) {
+		default_input = 0.0;
+	}
+	node->outputs.resize(output_count);
+	return { node->id, output_count };
+}
+
+void connect_merge_test_nodes(
+		ProgramGraph &graph,
+		const MergeTestNode &src,
+		const MergeTestNode &dst,
+		unsigned int input_index,
+		unsigned int output_index = 0
+) {
+	graph.connect({ src.id, output_index }, { dst.id, input_index });
+}
+
+bool are_same_ports(const StdVector<ProgramGraph::Port> &a, const StdVector<ProgramGraph::Port> &b) {
+	if (a.size() != b.size()) {
+		return false;
+	}
+	for (unsigned int i = 0; i < a.size(); ++i) {
+		if (a[i].connections.size() != b[i].connections.size()) {
+			return false;
+		}
+		for (unsigned int j = 0; j < a[i].connections.size(); ++j) {
+			if (!(a[i].connections[j] == b[i].connections[j])) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool are_same_values(const StdVector<Variant> &a, const StdVector<Variant> &b) {
+	if (a.size() != b.size()) {
+		return false;
+	}
+	for (unsigned int i = 0; i < a.size(); ++i) {
+		if (a[i] != b[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Returns how many nodes got merged.
+unsigned int check_merge_matches_pairwise(const ProgramGraph &source) {
+	ProgramGraph expected;
+	ProgramGraph actual;
+	expected.copy_from(source, false);
+	actual.copy_from(source, false);
+
+	// Entries from an earlier pass, which merging must rewrite the same way
+	pg::GraphRemappingInfo expected_remaps;
+	source.for_each_node_const([&expected_remaps](const ProgramGraph::Node &node) {
+		if (node.id % 5 == 0) {
+			expected_remaps.user_to_expanded_ports.push_back({ { node.id + 100000, 0 }, { node.id, 0 } });
+			expected_remaps.expanded_to_user_node_ids.push_back({ node.id, node.id + 100000 });
+		}
+	});
+	pg::GraphRemappingInfo actual_remaps = expected_remaps;
+
+	merge_equivalences_pairwise(expected, &expected_remaps);
+	pg::merge_equivalences(actual, &actual_remaps);
+
+	StdVector<uint32_t> expected_ids;
+	StdVector<uint32_t> actual_ids;
+	expected.get_node_ids(expected_ids);
+	actual.get_node_ids(actual_ids);
+	ZN_TEST_ASSERT_V(expected_ids.size() == actual_ids.size(), 0);
+	for (unsigned int i = 0; i < expected_ids.size(); ++i) {
+		ZN_TEST_ASSERT_V(expected_ids[i] == actual_ids[i], 0);
+		const ProgramGraph::Node &a = expected.get_node(expected_ids[i]);
+		const ProgramGraph::Node &b = actual.get_node(actual_ids[i]);
+		ZN_TEST_ASSERT_V(a.type_id == b.type_id && a.name == b.name, 0);
+		ZN_TEST_ASSERT_V(are_same_values(a.params, b.params), 0);
+		ZN_TEST_ASSERT_V(are_same_values(a.default_inputs, b.default_inputs), 0);
+		ZN_TEST_ASSERT_V(are_same_ports(a.inputs, b.inputs), 0);
+		ZN_TEST_ASSERT_V(are_same_ports(a.outputs, b.outputs), 0);
+	}
+
+	ZN_TEST_ASSERT_V(expected_remaps.user_to_expanded_ports.size() == actual_remaps.user_to_expanded_ports.size(), 0);
+	for (unsigned int i = 0; i < expected_remaps.user_to_expanded_ports.size(); ++i) {
+		const pg::PortRemap &a = expected_remaps.user_to_expanded_ports[i];
+		const pg::PortRemap &b = actual_remaps.user_to_expanded_ports[i];
+		ZN_TEST_ASSERT_V(a.original == b.original && a.expanded == b.expanded, 0);
+	}
+	ZN_TEST_ASSERT_V(
+			expected_remaps.expanded_to_user_node_ids.size() == actual_remaps.expanded_to_user_node_ids.size(), 0
+	);
+	for (unsigned int i = 0; i < expected_remaps.expanded_to_user_node_ids.size(); ++i) {
+		const pg::ExpandedNodeRemap &a = expected_remaps.expanded_to_user_node_ids[i];
+		const pg::ExpandedNodeRemap &b = actual_remaps.expanded_to_user_node_ids[i];
+		ZN_TEST_ASSERT_V(
+				a.expanded_node_id == b.expanded_node_id && a.original_node_id == b.original_node_id, 0
+		);
+	}
+
+	return source.get_nodes_count() - actual.get_nodes_count();
+}
+
+} // namespace
+
+void test_voxel_graph_merge_equivalences_matches_pairwise_reference() {
+	const uint32_t CONSTANT = pg::VoxelGraphFunction::NODE_CONSTANT;
+	const uint32_t ADD = pg::VoxelGraphFunction::NODE_ADD;
+	const uint32_t MULTIPLY = pg::VoxelGraphFunction::NODE_MULTIPLY;
+	const uint32_t CUSTOM_INPUT = pg::VoxelGraphFunction::NODE_CUSTOM_INPUT;
+
+	{
+		// Shared ancestor, duplicated branches, and a descendant using both
+		ProgramGraph graph;
+		const MergeTestNode x = make_merge_test_node(graph, CONSTANT, { 3.0 }, 0);
+		const MergeTestNode a = make_merge_test_node(graph, ADD, {}, 2);
+		const MergeTestNode b = make_merge_test_node(graph, ADD, {}, 2);
+		const MergeTestNode product = make_merge_test_node(graph, MULTIPLY, {}, 2);
+		connect_merge_test_nodes(graph, x, a, 0);
+		connect_merge_test_nodes(graph, x, a, 1);
+		connect_merge_test_nodes(graph, x, b, 0);
+		connect_merge_test_nodes(graph, x, b, 1);
+		connect_merge_test_nodes(graph, a, product, 0);
+		connect_merge_test_nodes(graph, b, product, 1);
+		ZN_TEST_ASSERT(check_merge_matches_pairwise(graph) == 1);
+	}
+	{
+		// Chained merges: two identical deep chains from two identical roots. Also checks deep hashing.
+		ProgramGraph graph;
+		for (unsigned int chain = 0; chain < 2; ++chain) {
+			MergeTestNode previous = make_merge_test_node(graph, CONSTANT, { 1.0 }, 0);
+			for (unsigned int i = 0; i < 40; ++i) {
+				const MergeTestNode next = make_merge_test_node(graph, ADD, {}, 2);
+				connect_merge_test_nodes(graph, previous, next, 0);
+				previous = next;
+			}
+		}
+		ZN_TEST_ASSERT(check_merge_matches_pairwise(graph) == 41);
+	}
+	{
+		// Values which Variant considers equal or different
+		ProgramGraph graph;
+		make_merge_test_node(graph, CONSTANT, { 0.0 }, 0);
+		make_merge_test_node(graph, CONSTANT, { -0.0 }, 0);
+		make_merge_test_node(graph, CONSTANT, { 0 }, 0); // int, not equal to float
+		make_merge_test_node(graph, CONSTANT, { std::numeric_limits<double>::quiet_NaN() }, 0);
+		make_merge_test_node(graph, CONSTANT, { -std::numeric_limits<double>::quiet_NaN() }, 0);
+		make_merge_test_node(graph, CONSTANT, { Vector2(0.f, 1.f) }, 0);
+		make_merge_test_node(graph, CONSTANT, { Vector2(-0.f, 1.f) }, 0);
+		make_merge_test_node(graph, CONSTANT, { Vector2(2.f, 1.f) }, 0);
+		Array array1;
+		array1.push_back(1.0);
+		Array array2;
+		array2.push_back(1.0);
+		make_merge_test_node(graph, CONSTANT, { array1 }, 0);
+		make_merge_test_node(graph, CONSTANT, { array2 }, 0);
+		Ref<RefCounted> object1;
+		object1.instantiate();
+		Ref<RefCounted> object2;
+		object2.instantiate();
+		make_merge_test_node(graph, CONSTANT, { object1 }, 0);
+		make_merge_test_node(graph, CONSTANT, { object1 }, 0);
+		make_merge_test_node(graph, CONSTANT, { object2 }, 0);
+		make_merge_test_node(graph, CONSTANT, { String("a") }, 0);
+		make_merge_test_node(graph, CONSTANT, { StringName("a") }, 0);
+		// 0.0/-0.0, both NaNs, the two signed-zero vectors, the arrays and the shared object merge; nothing else does
+		ZN_TEST_ASSERT(check_merge_matches_pairwise(graph) == 5);
+	}
+	{
+		// Custom input names, output ports, and connected against unconnected inputs
+		ProgramGraph graph;
+		for (const char *name : { "a", "b", "a" }) {
+			const MergeTestNode input = make_merge_test_node(graph, CUSTOM_INPUT, {}, 0);
+			graph.get_node(input.id).name = StringName(name);
+		}
+		const MergeTestNode source = make_merge_test_node(graph, CONSTANT, { 7.0 }, 0, 2);
+		for (const unsigned int output_index : { 0u, 1u, 0u }) {
+			const MergeTestNode user = make_merge_test_node(graph, ADD, {}, 2);
+			connect_merge_test_nodes(graph, source, user, 0, output_index);
+		}
+		make_merge_test_node(graph, ADD, {}, 2);
+		make_merge_test_node(graph, ADD, {}, 2);
+		ZN_TEST_ASSERT(check_merge_matches_pairwise(graph) == 3);
+	}
+
+	// Seeded random graphs, drawn from a small alphabet so equivalences are frequent at every depth
+	unsigned int merged_count = 0;
+	for (uint64_t seed = 1; seed <= 300; ++seed) {
+		RandomPCG rng(seed);
+		ProgramGraph graph;
+		StdVector<MergeTestNode> nodes;
+		const unsigned int node_count = 5 + rng.rand() % 120;
+		for (unsigned int i = 0; i < node_count; ++i) {
+			const unsigned int kind = nodes.empty() ? 0 : rng.rand() % 4;
+			if (kind == 0) {
+				const unsigned int value = rng.rand() % 3;
+				const unsigned int outputs = 1 + value % 2;
+				nodes.push_back(make_merge_test_node(graph, CONSTANT, { double(value) }, 0, outputs));
+				continue;
+			}
+			const unsigned int input_count = kind == 1 ? 1 : 2;
+			const MergeTestNode node = make_merge_test_node(graph, kind == 3 ? MULTIPLY : ADD, {}, input_count);
+			// One source per node, so no node can pair one ancestor with two different ones, which the merge pass
+			// does not support
+			const MergeTestNode src = nodes[rng.rand() % nodes.size()];
+			const unsigned int output_index = rng.rand() % src.output_count;
+			for (unsigned int input_index = 0; input_index < input_count; ++input_index) {
+				if (rng.rand() % 3 != 0) {
+					connect_merge_test_nodes(graph, src, node, input_index, output_index);
+				} else {
+					graph.get_node(node.id).default_inputs[input_index] = double(rng.rand() % 2);
+				}
+			}
+			nodes.push_back(node);
+		}
+		merged_count += check_merge_matches_pairwise(graph);
+	}
+	ZN_TEST_ASSERT(merged_count > 1000);
 }
 
 } // namespace zylann::voxel::tests
