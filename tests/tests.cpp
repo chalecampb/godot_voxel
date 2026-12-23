@@ -182,6 +182,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_get_io_indices);
 	VOXEL_TEST(test_voxel_graph_xz_caching);
 
+	VOXEL_TEST(test_voxel_graph_merge_equivalences_matches_pairwise_reference);
 	print_line("------------ Voxel tests end -------------");
 }
 

@@ -10,6 +10,8 @@
 #include "node_type_db.h"
 #include "voxel_graph_function.h"
 
+#include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace zylann::voxel::pg {
@@ -432,18 +434,7 @@ CompilationResult expand_expression_nodes(
 	return result;
 }
 
-struct NodePair {
-	uint32_t node1_id; // On node1's branch
-	uint32_t node2_id; // On node2's branch
-
-	inline bool operator==(const NodePair &other) const {
-		return node1_id == other.node1_id && node2_id == other.node2_id;
-	}
-
-	inline bool operator!=(const NodePair &other) const {
-		return node1_id != other.node1_id || node2_id != other.node2_id;
-	}
-};
+} // namespace
 
 bool is_node_equivalent(
 		const ProgramGraph &graph,
@@ -535,7 +526,6 @@ bool is_node_equivalent(
 	return true;
 }
 
-// Removes node 2 and moves its output connections to node 1. The two nodes must have the same type.
 void merge_node(ProgramGraph &graph, uint32_t node1_id, uint32_t node2_id, GraphRemappingInfo *remap_info) {
 	const ProgramGraph::Node &node1 = graph.get_node(node1_id);
 	const ProgramGraph::Node &node2 = graph.get_node(node2_id);
@@ -557,6 +547,102 @@ void merge_node(ProgramGraph &graph, uint32_t node1_id, uint32_t node2_id, Graph
 	graph.remove_node(node2_id);
 }
 
+namespace {
+
+inline uint64_t mix_equivalence_hash(uint64_t value, uint64_t hash) {
+	hash = (hash ^ value) * 0x100000001b3ull;
+	return hash ^ (hash >> 29);
+}
+
+// Values which compare equal in `is_node_equivalent` must hash equally. Variant equality requires the same type, treats
+// -0.0 as 0.0 and NaN as NaN. Types without a case here only contribute their type, which is coarse but safe.
+uint64_t hash_equivalence_value(const Variant &value, uint64_t hash) {
+	hash = mix_equivalence_hash(value.get_type(), hash);
+	switch (value.get_type()) {
+		case Variant::BOOL:
+			return mix_equivalence_hash(static_cast<bool>(value) ? 1 : 0, hash);
+		case Variant::INT:
+			return mix_equivalence_hash(static_cast<uint64_t>(static_cast<int64_t>(value)), hash);
+		case Variant::FLOAT: {
+			double number = value;
+			if (number == 0.0) {
+				number = 0.0;
+			} else if (std::isnan(number)) {
+				number = std::numeric_limits<double>::quiet_NaN();
+			}
+			uint64_t bits;
+			memcpy(&bits, &number, sizeof(bits));
+			return mix_equivalence_hash(bits, hash);
+		}
+		case Variant::STRING:
+		case Variant::STRING_NAME:
+			return mix_equivalence_hash(String(value).hash(), hash);
+		default:
+			return hash;
+	}
+}
+
+// Hash of everything `is_node_equivalent` compares, given the hashes of the node's immediate ancestors.
+uint64_t hash_node_structure(const ProgramGraph::Node &node, const StdUnorderedMap<uint32_t, uint64_t> &hashes) {
+	uint64_t hash = mix_equivalence_hash(node.type_id, 0xcbf29ce484222325ull);
+	if (node.type_id == VoxelGraphFunction::NODE_CUSTOM_INPUT) {
+		hash = mix_equivalence_hash(String(node.name).hash(), hash);
+	}
+	hash = mix_equivalence_hash(node.inputs.size(), hash);
+	hash = mix_equivalence_hash(node.params.size(), hash);
+	for (const Variant &param : node.params) {
+		hash = hash_equivalence_value(param, hash);
+	}
+	for (unsigned int input_index = 0; input_index < node.inputs.size(); ++input_index) {
+		const ProgramGraph::Port &input = node.inputs[input_index];
+		hash = mix_equivalence_hash(input.connections.size(), hash);
+		if (input.connections.size() == 0) {
+			ZN_ASSERT(node.default_inputs.size() == node.inputs.size());
+			hash = hash_equivalence_value(node.default_inputs[input_index], hash);
+		} else {
+			const ProgramGraph::PortLocation &src = input.connections[0];
+			hash = mix_equivalence_hash(src.port_index, hash);
+			hash = mix_equivalence_hash(hashes.at(src.node_id), hash);
+		}
+	}
+	return hash;
+}
+
+// Hashes every node, ancestors first. The traversal is iterative because graphs can be very deep.
+void hash_graph_structure(
+		const ProgramGraph &graph,
+		Span<const uint32_t> node_ids,
+		StdUnorderedMap<uint32_t, uint64_t> &hashes
+) {
+	StdVector<uint32_t> stack;
+	for (const uint32_t root_id : node_ids) {
+		stack.push_back(root_id);
+		while (!stack.empty()) {
+			const uint32_t node_id = stack.back();
+			if (hashes.find(node_id) != hashes.end()) {
+				stack.pop_back();
+				continue;
+			}
+			const ProgramGraph::Node &node = graph.get_node(node_id);
+			bool ancestors_hashed = true;
+			for (const ProgramGraph::Port &input : node.inputs) {
+				for (const ProgramGraph::PortLocation &src : input.connections) {
+					if (hashes.find(src.node_id) == hashes.end()) {
+						stack.push_back(src.node_id);
+						ancestors_hashed = false;
+					}
+				}
+			}
+			if (ancestors_hashed) {
+				hashes.insert({ node_id, hash_node_structure(node, hashes) });
+				stack.pop_back();
+			}
+		}
+	}
+}
+
+} // namespace
+
 // Finds nodes with equivalent parameters and equivalent ancestors, so they can be merged into a single branch.
 // This should be done preferably after expanding expressions and macros.
 // Automating this allows to create macros that use similar operations without loosing performance due to repetition.
@@ -568,10 +654,29 @@ void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info) {
 	StdVector<uint32_t> node_ids;
 	graph.get_node_ids(node_ids);
 
+	// Equivalent nodes always have the same structural hash, so only pairs sharing a hash need to be compared. Merging
+	// replaces an ancestor with one of the same hash, so hashes stay valid throughout. The hash is only a filter:
+	// collisions cost a comparison, nothing else.
+	StdUnorderedMap<uint32_t, uint64_t> hashes;
+	hash_graph_structure(graph, to_span(node_ids), hashes);
+
+	struct GroupPosition {
+		const StdVector<uint32_t> *group;
+		unsigned int index;
+	};
+	StdUnorderedMap<uint64_t, StdVector<uint32_t>> groups;
+	StdVector<GroupPosition> positions;
+	positions.reserve(node_ids.size());
+	for (const uint32_t node_id : node_ids) {
+		StdVector<uint32_t> &group = groups[hashes.at(node_id)];
+		positions.push_back({ &group, static_cast<unsigned int>(group.size()) });
+		group.push_back(node_id);
+	}
+
 	// Declaring here so we dont reallocate memory too much
 	StdVector<NodePair> equivalences;
 
-	// For each unique pair of nodes
+	// For each unique pair of nodes sharing a hash, ordered as the pairs of `node_ids`
 	for (unsigned int i = 0; i < node_ids.size(); ++i) {
 		// Nodes in the list might get removed in the process so we test if they still exist
 		const uint32_t node1_id = node_ids[i];
@@ -579,8 +684,9 @@ void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info) {
 		if (node1 == nullptr) {
 			continue;
 		}
-		for (unsigned int j = i + 1; j < node_ids.size(); ++j) {
-			const uint32_t node2_id = node_ids[j];
+		const StdVector<uint32_t> &group = *positions[i].group;
+		for (unsigned int j = positions[i].index + 1; j < group.size(); ++j) {
+			const uint32_t node2_id = group[j];
 			const ProgramGraph::Node *node2 = graph.try_get_node(node2_id);
 			if (node2 == nullptr) {
 				// Can have been merged
@@ -601,6 +707,8 @@ void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info) {
 		}
 	}
 }
+
+namespace {
 
 // For each node with auto-connect enabled, if they have non-connected ports supporting auto-connect, connects them to a
 // default input node. If no such node exists in the graph but it is present in input definitions of the graph, it is

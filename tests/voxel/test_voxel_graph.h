@@ -49,6 +49,8 @@ void test_voxel_graph_set_default_input_by_name();
 void test_voxel_graph_get_io_indices();
 void test_voxel_graph_xz_caching();
 
+void test_voxel_graph_merge_equivalences_matches_pairwise_reference();
+
 } // namespace zylann::voxel::tests
 
 #endif // VOXEL_TEST_VOXEL_GRAPH_H
