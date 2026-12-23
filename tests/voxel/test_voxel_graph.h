@@ -78,6 +78,7 @@ void test_voxel_graph_script_texture_2d_gpu_shader_compiles();
 void test_interval_zero_times_unbounded();
 void test_interval_smooth_union_unbounded();
 void test_voxel_graph_zero_times_unbounded_range();
+void test_voxel_graph_merge_equivalences_matches_pairwise_reference();
 
 } // namespace zylann::voxel::tests
 
