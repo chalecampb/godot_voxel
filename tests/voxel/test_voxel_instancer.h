@@ -22,6 +22,8 @@ void test_instance_generator_max_slope_noise_is_world_space_across_blocks_and_lo
 void test_instance_generator_max_slope_noise_is_deterministic();
 void test_instance_generator_max_slope_noise_with_falloff();
 void test_instance_generator_max_slope_noise_properties_round_trip();
+void test_instance_generator_sdf_snap_discard_misses();
+void test_instance_generator_sdf_snap_fallback_picks_nearest_sample();
 
 } // namespace zylann::voxel::tests
 
