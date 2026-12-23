@@ -22,14 +22,16 @@ namespace zylann::voxel {
 // Interpolates values from a 3D grid at a given position, using trilinear interpolation.
 // If the position is outside the grid, values are clamped.
 inline float interpolate_trilinear(Span<const float> grid, const Vector3i res, const Vector3f pos) {
-	const Vector3f pfi = math::floor(pos - Vector3f(0.5f));
-	const Vector3f pf = pos - pfi;
-
-	// Clamp each corner separately, so there can be less than 2 samples along an axis
-	const Vector3i pi(pfi.x, pfi.y, pfi.z);
 	const Vector3i max_pos = res - Vector3i(1, 1, 1);
-	const Vector3i p0 = math::clamp(pi, Vector3i(), max_pos);
-	const Vector3i p1 = math::clamp(pi + Vector3i(1, 1, 1), Vector3i(), max_pos);
+
+	// Samples are at the center of cells. Positions beyond the outermost samples are clamped to them.
+	const Vector3f p = math::clamp(pos - Vector3f(0.5f), Vector3f(), to_vec3f(max_pos));
+
+	// `p` is never negative, so truncating is the same as flooring
+	const Vector3i p0(p.x, p.y, p.z);
+	// There can be only one sample along an axis
+	const Vector3i p1 = math::min(p0 + Vector3i(1, 1, 1), max_pos);
+	const Vector3f pf = p - to_vec3f(p0);
 
 	const unsigned int i000 = Vector3iUtil::get_zxy_index(Vector3i(p0.x, p0.y, p0.z), res);
 	const unsigned int i010 = Vector3iUtil::get_zxy_index(Vector3i(p0.x, p1.y, p0.z), res);
