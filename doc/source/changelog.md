@@ -13,8 +13,10 @@ I try to minimize breaking changes, but there are usually a few in each release 
 - Improvements
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
     - `VoxelNode`: exposed `save_modified_blocks` rather than having them exclusively on its child classes (PR #909)
+    - `VoxelInstanceGenerator`: added `snap_to_generator_sdf_discard_misses`, to remove instances for which SDF snapping finds no ground
 
 - Fixes
+    - `VoxelInstanceGenerator`: fixed SDF snapping not picking the closest sample when no ground was found and the first sample was below ground
     - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
     - Fixed crash on exit when mesh blocks were still queued for destruction (they pushed tasks to an already destroyed task runner)
     - `VoxelBlockyTypeLibrary`: fixed new types sometimes not getting registered in the ID list, if vacant entries already existed (#891)
