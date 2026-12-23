@@ -1110,6 +1110,34 @@ MeshData parse_arrays(
 	return { vertices, normals, tex_attribs, mesh_indices };
 }
 
+// Removes instance `i` from every per-instance array. Arrays which are not in use are null.
+static void remove_instance(
+		const unsigned int i,
+		StdVector<Vector3f> &instance_positions,
+		StdVector<Vector3f> &instance_normals,
+		StdVector<uint32_t> *instance_indices,
+		StdVector<float> *instance_barycentrics,
+		StdVector<uint64_t> *instance_seeds,
+		StdVector<float> *instance_noise
+) {
+	unordered_remove(instance_positions, i);
+	unordered_remove(instance_normals, i);
+	if (instance_indices != nullptr) {
+		unordered_remove(*instance_indices, i);
+	}
+	if (instance_seeds != nullptr) {
+		unordered_remove(*instance_seeds, i);
+	}
+	if (instance_barycentrics != nullptr) {
+		unordered_remove(*instance_barycentrics, i * 3 + 2);
+		unordered_remove(*instance_barycentrics, i * 3 + 1);
+		unordered_remove(*instance_barycentrics, i * 3 + 0);
+	}
+	if (instance_noise != nullptr) {
+		unordered_remove(*instance_noise, i);
+	}
+}
+
 void filter_instances_by_octant(
 		StdVector<Vector3f> &instance_positions,
 		StdVector<Vector3f> &instance_normals,
@@ -1125,19 +1153,15 @@ void filter_instances_by_octant(
 		const Vector3f &pos = instance_positions[i];
 		const uint8_t octant_index = VoxelInstanceGenerator::get_octant_index(pos, h);
 		if ((octant_mask & (1 << octant_index)) == 0) {
-			unordered_remove(instance_positions, i);
-			unordered_remove(instance_normals, i);
-			if (instance_indices != nullptr) {
-				unordered_remove(*instance_indices, i);
-			}
-			if (instance_seeds != nullptr) {
-				unordered_remove(*instance_seeds, i);
-			}
-			if (instance_barycentrics != nullptr) {
-				unordered_remove(*instance_barycentrics, i * 3 + 2);
-				unordered_remove(*instance_barycentrics, i * 3 + 1);
-				unordered_remove(*instance_barycentrics, i * 3 + 0);
-			}
+			remove_instance(
+					i,
+					instance_positions,
+					instance_normals,
+					instance_indices,
+					instance_barycentrics,
+					instance_seeds,
+					nullptr
+			);
 		} else {
 			++i;
 		}
@@ -1362,6 +1386,7 @@ void VoxelInstanceGenerator::generate_transforms(
 	index_cache.clear();
 	barycentrics.clear();
 	seed_cache.clear();
+	g_noise_cache.clear();
 
 	const bool seeding = _geometry_seeding_enabled;
 	// Fast emission picks triangles with a sequential generator, which cannot be made reproducible. Fall back to
@@ -1557,8 +1582,10 @@ void VoxelInstanceGenerator::generate_transforms(
 				emit_mode
 		);
 
-		// Index cache has no use yet after this. To detect future mistakes if any, make it obvious by clearing it
+		// Index cache and barycentrics have no use yet after this. To detect future mistakes if any, make it obvious by
+		// clearing them
 		index_cache.clear();
+		barycentrics.clear();
 	}
 
 	// Position of the block relative to the instancer node.
@@ -1719,12 +1746,16 @@ void VoxelInstanceGenerator::generate_transforms(
 
 		// From the last one, so removing does not move a point that is still to be removed
 		for (size_t miss_index = misses.size(); miss_index > 0; --miss_index) {
-			const unsigned int i = misses[miss_index - 1];
-			unordered_remove(vertex_cache, i);
-			unordered_remove(normal_cache, i);
-			if (use_noise) {
-				unordered_remove(noise_cache, i);
-			}
+			// Indices and barycentrics are not used past the material filter
+			remove_instance(
+					misses[miss_index - 1],
+					vertex_cache,
+					normal_cache,
+					nullptr,
+					nullptr,
+					seed_cache_ptr,
+					use_noise ? &noise_cache : nullptr
+			);
 		}
 	}
 

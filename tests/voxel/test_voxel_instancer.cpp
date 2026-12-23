@@ -1594,4 +1594,63 @@ void test_instance_generator_sdf_snap_fallback_picks_nearest_sample() {
 	ZN_TEST_ASSERT(is_near(transforms[2].origin.y, 0.f));
 }
 
+// Geometry seeding draws every candidate's rotation and scale from a seed stored next to its position, so removing
+// misses must remove their seeds too
+void test_instance_generator_sdf_snap_discard_misses_keeps_seeded_instances() {
+	struct L {
+		static float sd_at_height(const float y) {
+			return y - 0.4f;
+		}
+
+		static StdVector<Transform3f> generate(const Array &arrays, const bool snap, const bool discard_misses) {
+			Ref<HeightSdfGenerator> voxel_generator;
+			voxel_generator.instantiate();
+			voxel_generator->sd_at_height = sd_at_height;
+
+			Ref<VoxelInstanceGenerator> generator =
+					geometry_seeding::make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, 0.5f);
+			generator->set_snap_to_generator_sdf_enabled(snap);
+			generator->set_snap_to_generator_sdf_search_distance(0.3f);
+			generator->set_snap_to_generator_sdf_sample_count(2);
+			generator->set_snap_to_generator_sdf_discard_misses(discard_misses);
+
+			StdVector<Transform3f> transforms;
+			generator->generate_transforms(
+					transforms, Vector3i(0, 0, 0), 0, 0, arrays, -1, -1, UP_MODE_POSITIVE_Y, 0xff, 16.f, voxel_generator
+			);
+			return transforms;
+		}
+	};
+
+	// Heights vary by more than the search distance, so hits and misses are mixed. Normals point up, so that the two
+	// samples of a candidate are 0.3 below and above it
+	geometry_seeding::GridMesh mesh = geometry_seeding::make_grid_mesh(geometry_seeding::VARIANT_ORIGINAL, 16);
+	mesh.normals.fill(Vector3(0, 1, 0));
+	mesh.arrays[ArrayMesh::ARRAY_NORMAL] = mesh.normals;
+
+	// Without discarding, nothing is removed, so the lists with and without snapping are in the same order
+	const StdVector<Transform3f> unsnapped = L::generate(mesh.arrays, false, false);
+	const StdVector<Transform3f> all = L::generate(mesh.arrays, true, false);
+	const StdVector<Transform3f> kept = L::generate(mesh.arrays, true, true);
+	ZN_TEST_ASSERT(all.size() == unsnapped.size());
+
+	unsigned int hit_count = 0;
+	bool miss_seen = false;
+	bool hit_after_miss = false;
+	for (unsigned int i = 0; i < unsnapped.size(); ++i) {
+		const float y = unsnapped[i].origin.y;
+		if (L::sd_at_height(y - 0.3f) < 0.f && L::sd_at_height(y + 0.3f) > 0.f) {
+			++hit_count;
+			hit_after_miss = hit_after_miss || miss_seen;
+			// Same position, rotation and scale
+			ZN_TEST_ASSERT(geometry_seeding::contains_bits(kept, all[i]));
+		} else {
+			miss_seen = true;
+		}
+	}
+	ZN_TEST_ASSERT(hit_count > 10);
+	ZN_TEST_ASSERT(hit_after_miss);
+	ZN_TEST_ASSERT(kept.size() == hit_count);
+}
+
 } // namespace zylann::voxel::tests
