@@ -11,7 +11,9 @@ I try to minimize breaking changes, but there are usually a few in each release 
 -------------------------------
 
 - Improvements
+    - `VoxelInstancer`: added exclusion volumes, which filter generated or loaded instances at publication and refresh resident blocks when volumes change
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
+    - `VoxelInstancer`: added `query_instance_transforms()` to read back the world-space transforms of a layer's instances inside an area, on any renderer (including headless)
     - `VoxelNode`: exposed `save_modified_blocks` rather than having them exclusively on its child classes (PR #909)
 
 - Fixes
