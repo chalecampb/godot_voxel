@@ -401,6 +401,7 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_interval_zero_times_unbounded);
 	VOXEL_TEST(test_interval_smooth_union_unbounded);
 	VOXEL_TEST(test_voxel_graph_zero_times_unbounded_range);
+	VOXEL_TEST(test_voxel_graph_merge_equivalences_matches_pairwise_reference);
 
 	print_line("------------ Voxel tests end -------------");
 }
