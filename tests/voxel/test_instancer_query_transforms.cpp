@@ -64,6 +64,36 @@ void test_multimesh_query_area_filter() {
 	ZN_TEST_ASSERT(out[2].origin.is_equal_approx(Vector3(5, 5, 5)));
 }
 
+// Requirements: a block awaiting its result is pending only for areas its box overlaps; a shared face does not count
+void test_instancer_pending_block_in_area() {
+	const Transform3D parent;
+	const Vector3i grid_position(1, 0, -1); // With size 128: x in [128, 256], y in [0, 128], z in [-128, 0]
+
+	const AABB inside(Vector3(130, 0, -100), Vector3(32, 64, 32));
+	ZN_TEST_ASSERT(is_instance_block_pending_in_area(true, grid_position, 128, parent, inside));
+	ZN_TEST_ASSERT(!is_instance_block_pending_in_area(false, grid_position, 128, parent, inside));
+
+	// A tile starting exactly where the block ends belongs to the next block
+	const AABB touching(Vector3(256, 0, -100), Vector3(32, 64, 32));
+	ZN_TEST_ASSERT(!is_instance_block_pending_in_area(true, grid_position, 128, parent, touching));
+
+	const AABB above(Vector3(130, 200, -100), Vector3(32, 64, 32));
+	ZN_TEST_ASSERT(!is_instance_block_pending_in_area(true, grid_position, 128, parent, above));
+}
+
+// Requirements: the block box follows the block size of its LOD and the transform of the terrain
+void test_instancer_pending_block_in_area_transform() {
+	const Vector3i grid_position(1, 0, 0);
+	const AABB area(Vector3(40, 0, 0), Vector3(8, 8, 8));
+
+	// Size 32: x in [32, 64]. Size 128: x in [128, 256].
+	ZN_TEST_ASSERT(is_instance_block_pending_in_area(true, grid_position, 32, Transform3D(), area));
+	ZN_TEST_ASSERT(!is_instance_block_pending_in_area(true, grid_position, 128, Transform3D(), area));
+
+	const Transform3D moved(Basis(), Vector3(-100, 0, 0));
+	ZN_TEST_ASSERT(is_instance_block_pending_in_area(true, grid_position, 128, moved, area));
+}
+
 } // namespace zylann::voxel::tests
 
 #endif // VOXEL_ENABLE_INSTANCER

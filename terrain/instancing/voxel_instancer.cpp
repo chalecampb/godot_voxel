@@ -1950,6 +1950,8 @@ void VoxelInstancer::create_render_blocks(
 	));
 
 	task->request_id = request_id;
+	// Every block created above waits for a result
+	task->layer_ids = lod.layers;
 
 	VoxelEngine::get_singleton().push_async_io_task(task);
 }
@@ -3118,6 +3120,26 @@ int VoxelInstancer::debug_get_block_count() const {
 	return _blocks.size();
 }
 
+bool VoxelInstancer::has_pending_blocks(const int layer_id, const AABB area_world) const {
+	const auto layer_it = _layers.find(layer_id);
+	// Reporting "pending" on error, so an unknown layer is never mistaken for a finished empty area
+	ERR_FAIL_COND_V_MSG(layer_it == _layers.end(), true, "Unknown layer ID");
+	const Layer &layer = layer_it->second;
+
+	const Transform3D parent_transform = is_inside_tree() ? get_global_transform() : get_transform();
+	const int block_size = (1 << _parent_mesh_block_size_po2) << layer.lod_index;
+
+	for (const auto &block_entry : layer.blocks) {
+		const Block &block = *_blocks[block_entry.second];
+		if (is_instance_block_pending_in_area(
+					block.awaiting_result, block.grid_position, block_size, parent_transform, area_world
+			)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Read-only query: returns the world-space transforms of the instances of one layer whose origin lies inside
 // `area_world`. Multimesh instances are decoded from the raw buffer (`multimesh_get_buffer`) rather than from the typed
 // per-instance accessors, because the latter return identity/zero when the dummy (headless) renderer is in use, whereas
@@ -4032,6 +4054,7 @@ void VoxelInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_fading_duration", "duration"), &VoxelInstancer::set_fading_duration);
 	ClassDB::bind_method(D_METHOD("get_fading_duration"), &VoxelInstancer::get_fading_duration);
 
+	ClassDB::bind_method(D_METHOD("has_pending_blocks", "layer_id", "area_world"), &VoxelInstancer::has_pending_blocks);
 	ClassDB::bind_method(D_METHOD("set_exclusion_volume", "key", "volume"), &VoxelInstancer::set_exclusion_volume);
 	ClassDB::bind_method(D_METHOD("remove_exclusion_volume", "key"), &VoxelInstancer::remove_exclusion_volume);
 	ClassDB::bind_method(D_METHOD("clear_exclusion_volumes"), &VoxelInstancer::clear_exclusion_volumes);
