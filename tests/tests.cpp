@@ -336,6 +336,8 @@ VOXEL_TEST(test_collision_segment_coverage_default_status_is_unavailable);
 	VOXEL_TEST(test_multimesh_decode_clamps_count_to_buffer);
 	VOXEL_TEST(test_multimesh_query_applies_block_transform);
 	VOXEL_TEST(test_multimesh_query_area_filter);
+	VOXEL_TEST(test_instancer_pending_block_in_area);
+	VOXEL_TEST(test_instancer_pending_block_in_area_transform);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 	VOXEL_TEST(test_instance_generator_min_height_noise_default_is_inert);
 	VOXEL_TEST(test_instance_generator_min_height_noise_moves_the_limit);
