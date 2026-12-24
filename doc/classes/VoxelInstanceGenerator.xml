@@ -29,6 +29,13 @@
 		<member name="emit_mode" type="int" setter="set_emit_mode" getter="get_emit_mode" enum="VoxelInstanceGenerator.EmitMode" default="0">
 			In which way instances are primarily emitted.
 		</member>
+		<member name="geometry_seeding_enabled" type="bool" setter="set_geometry_seeding_enabled" getter="is_geometry_seeding_enabled" default="false">
+			If enabled, the random values of each instance (position in its triangle, rotation, scale, and the outcome of slope, height and noise falloffs) are derived from the world-space positions of the mesh vertices it was emitted from, and from the layer ID, instead of from the position of the block alone.
+			This makes instances on unchanged geometry reproducible: when a block is generated again after its mesh changed elsewhere (for example after a voxel edit), instances located on triangles that did not change keep the exact same transform, and only instances near the change differ.
+			Vertex positions are quantized to 1/1024 of a unit. In [constant EMIT_FROM_FACES] and [constant EMIT_ONE_PER_TRIANGLE] modes, the amount of instances in a triangle is [code]floor(area * density)[/code], plus one with a probability equal to the remainder.
+			Note: [constant EMIT_FROM_FACES_FAST] cannot be made reproducible. With this option enabled, it behaves like [constant EMIT_FROM_FACES].
+			Note: generated instances will differ from the ones generated without this option.
+		</member>
 		<member name="jitter" type="float" setter="set_jitter" getter="get_jitter" default="1.0">
 			Controls randomness of spawning position when [member emit_mode] is set to [constant EMIT_ONE_PER_TRIANGLE].
 		</member>
@@ -49,8 +56,20 @@
 		<member name="max_slope_falloff_degrees" type="float" setter="set_max_slope_falloff_degrees" getter="get_max_slope_falloff_degrees" default="0.0">
 			Angular distance over which density will fade, when below [member max_slope_degrees].
 		</member>
+		<member name="max_slope_noise" type="Noise" setter="set_max_slope_noise" getter="get_max_slope_noise">
+			Optional noise that moves [member max_slope_degrees] (and its falloff band) per instance, so that the slope limit follows coherent patterns instead of a contour. The noise is sampled at the world position of each candidate, using [member noise_dimension], and its value is clamped to [-1, 1]. A positive value raises the limit, a negative one lowers it, by up to [member max_slope_noise_degrees]. Has no effect while [member max_slope_noise_degrees] is 0.
+		</member>
+		<member name="max_slope_noise_degrees" type="float" setter="set_max_slope_noise_degrees" getter="get_max_slope_noise_degrees" default="0.0">
+			Maximum angle by which [member max_slope_noise] moves [member max_slope_degrees]. At 0 (default) the slope limit is not modified and generation is identical to when no noise is assigned. The lower limit [member min_slope_degrees] is never modified.
+		</member>
 		<member name="min_height" type="float" setter="set_min_height" getter="get_min_height" default="1.1754944e-38">
 			Instances will not be created below this height. This also depends on the chosen [member VoxelInstancer.up_mode].
+		</member>
+		<member name="min_height_noise" type="Noise" setter="set_min_height_noise" getter="get_min_height_noise">
+			Optional noise that moves [member min_height] (and its falloff band) per instance, so that the lower height limit follows coherent patterns instead of a contour. The noise is sampled at the world position of each candidate, using [member noise_dimension], and its value is clamped to [-1, 1]. A positive value raises the limit, a negative one lowers it, by up to [member min_height_noise_distance]. Has no effect while [member min_height_noise_distance] is 0 or [member min_height] is at its default.
+		</member>
+		<member name="min_height_noise_distance" type="float" setter="set_min_height_noise_distance" getter="get_min_height_noise_distance" default="0.0">
+			Maximum distance by which [member min_height_noise] moves [member min_height], in the same units. Instances can therefore appear down to [code]min_height - min_height_noise_distance[/code]. At 0 (default) the limit is not modified and generation is identical to when no noise is assigned. [member max_height] is never modified.
 		</member>
 		<member name="min_height_falloff" type="float" setter="set_min_height_falloff" getter="get_min_height_falloff" default="0.0">
 			Distance over which density will fade, when above [member min_height].
@@ -96,6 +115,9 @@
 		</member>
 		<member name="scale_distribution" type="int" setter="set_scale_distribution" getter="get_scale_distribution" enum="VoxelInstanceGenerator.Distribution" default="1">
 			Sets how random scales are distributed.
+		</member>
+		<member name="snap_to_generator_sdf_discard_misses" type="bool" setter="set_snap_to_generator_sdf_discard_misses" getter="get_snap_to_generator_sdf_discard_misses" default="false">
+			When enabled, instances for which snapping finds no ground (solid below, air above) within [member snap_to_generator_sdf_search_distance] are removed instead of being moved to the closest sample.
 		</member>
 		<member name="snap_to_generator_sdf_enabled" type="bool" setter="set_snap_to_generator_sdf_enabled" getter="get_snap_to_generator_sdf_enabled" default="false">
 			Enables snapping to generator SDF. The generator's SDF values will be queried to move instances along their normal to be closerr to ground. Can help reduce the occurrence of "floating" or "buried" instances when moving close to them. This requires the terrain's generator to support series generation. Side-effects: instances might become floating or buried when seen from far away; spawning might become less even.

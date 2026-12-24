@@ -11,10 +11,16 @@ I try to minimize breaking changes, but there are usually a few in each release 
 -------------------------------
 
 - Improvements
+    - `VoxelInstancer`: added exclusion volumes, which filter generated or loaded instances at publication and refresh resident blocks when volumes change
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
     - `VoxelNode`: exposed `save_modified_blocks` rather than having them exclusively on its child classes (PR #909)
+    - `VoxelInstanceGenerator`: added `geometry_seeding_enabled`, making instances on unchanged geometry reproducible when a block is regenerated after an edit
+    - `VoxelInstancer`: added `query_instance_transforms()` to read back the world-space transforms of a layer's instances inside an area, on any renderer (including headless)
+    - `VoxelInstanceGenerator`: added `snap_to_generator_sdf_discard_misses`, to remove instances for which SDF snapping finds no ground
 
 - Fixes
+    - `VoxelInstancer`: fixed `convert_to_nodes()` giving converted nodes an empty MultiMesh when `NODE_CONVERSION_DUPLICATE_MULTIMESHES` is set
+    - `VoxelInstanceGenerator`: fixed SDF snapping not picking the closest sample when no ground was found and the first sample was below ground
     - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
     - Fixed crash on exit when mesh blocks were still queued for destruction (they pushed tasks to an already destroyed task runner)
     - `VoxelBlockyTypeLibrary`: fixed new types sometimes not getting registered in the ID list, if vacant entries already existed (#891)

@@ -3,6 +3,7 @@
 
 #include "../../generators/voxel_generator.h"
 #include "../../streams/voxel_stream.h"
+#include "../../util/containers/std_vector.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/math/vector3i.h"
 #include "../../util/tasks/threaded_task.h"
@@ -40,6 +41,11 @@ public:
 	}
 
 	void run(ThreadedTaskContext &ctx) override;
+
+	// Copied to results, so the instancer can tell if they are still wanted
+	uint32_t request_id = 0;
+	// Layers which have a block waiting for this task. Each of them gets a result, empty if there is nothing.
+	StdVector<int> layer_ids;
 
 private:
 	std::shared_ptr<InstancerTaskOutputQueue> _output_queue;

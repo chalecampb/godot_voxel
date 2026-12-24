@@ -3,7 +3,10 @@
 #include "../../util/macros.h"
 #include "../../util/string/format.h"
 #include "image_range_grid.h"
+#include "nodes/cached_2d.h"
+#include "nodes/cell_noise.h"
 #include "nodes/curve.h"
+#include "nodes/eroded_terrain_height.h"
 #include "nodes/image.h"
 #include "nodes/inputs.h"
 #include "nodes/math_funcs.h"
@@ -12,6 +15,7 @@
 #include "nodes/misc.h"
 #include "nodes/noise.h"
 #include "nodes/outputs.h"
+#include "nodes/plane_envelope.h"
 #include "nodes/sdf.h"
 
 namespace zylann::voxel::pg {
@@ -72,6 +76,7 @@ NodeTypeDB::NodeTypeDB() {
 	// SUGG the program could be a list of pointers to polymorphic heap-allocated classes...
 	// but I find that the data struct approach is kinda convenient too?
 
+	register_cached_2d_nodes(types);
 	register_curve_node(types);
 	register_image_nodes(types);
 	register_input_nodes(types);
@@ -81,7 +86,10 @@ NodeTypeDB::NodeTypeDB() {
 	register_math_vector_nodes(types);
 	register_misc_nodes(types);
 	register_noise_nodes(types);
+register_cell_noise_nodes(types);
+register_plane_envelope_node(types);
 	register_sdf_nodes(types);
+	register_eroded_terrain_height_node(types);
 
 	CRASH_COND(_expression_functions.size() > 0);
 
@@ -111,6 +119,7 @@ NodeTypeDB::NodeTypeDB() {
 
 				case Variant::OBJECT:
 				case Variant::STRING:
+				case Variant::PACKED_FLOAT32_ARRAY:
 					break;
 
 				default:

@@ -3,6 +3,7 @@
 
 #include "../util/containers/std_vector.h"
 #include "../util/math/vector3f.h"
+#include "../util/math/vector3i.h"
 #include "../util/tasks/task_priority.h"
 #include <atomic>
 #include <memory>
@@ -45,8 +46,27 @@ struct PriorityDependency {
 	// it's not always reliable and requires to handle "task drops" which is annoying
 	float drop_distance_squared;
 
+	// Box in the same space as `world_position` in which a viewer makes the block critical: the block's parent block
+	// (one LOD coarser), grown by a margin, so both sides of a block seam qualify. Critical blocks must subdivide
+	// promptly, so they are boosted above other tasks of the same band2 priority. Zero half extent means never critical.
+	Vector3f critical_box_center;
+	Vector3f critical_box_half_extent;
+
 	TaskPriority evaluate(uint8_t lod_index, uint8_t band2_priority, float *out_closest_distance_sq);
+
+	bool is_critical_for_any_viewer(const StdVector<Vector3f> &viewer_positions, unsigned int viewer_count) const;
 };
+
+// Computes the critical box of a block (see PriorityDependency::critical_box_center): the parent block of the block at
+// `block_position` in the lattice of `lod`, grown by `margin` voxels on each side. Values are in voxel space.
+void get_parent_block_box(
+		Vector3i block_position,
+		uint8_t lod,
+		int block_size,
+		float margin,
+		Vector3f &out_center,
+		Vector3f &out_half_extent
+);
 
 } // namespace zylann::voxel
 

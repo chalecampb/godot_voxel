@@ -19,8 +19,26 @@ GPUTaskRunner::~GPUTaskRunner() {
 
 	// There shouldn't be any tasks at this point, we delete them in the thread before destroying the RenderingDevice.
 	// But in theory nothing prevents tasks from being added yet after that...
-	for (IGPUTask *task : _shared_tasks) {
-		ZN_DELETE(task);
+	delete_shared_tasks();
+}
+
+void GPUTaskRunner::delete_shared_tasks() {
+	// Deleting a task can release the last reference to a compute shader, which pushes a task to free it. So the
+	// vector must not be iterated while deleting, and the loop runs until nothing new shows up.
+	while (true) {
+		StdVector<IGPUTask *> tasks;
+		{
+			MutexLock mlock(_mutex);
+			tasks = std::move(_shared_tasks);
+			_shared_tasks.clear();
+		}
+		if (tasks.size() == 0) {
+			break;
+		}
+		for (IGPUTask *task : tasks) {
+			ZN_DELETE(task);
+			--_pending_count;
+		}
 	}
 }
 
@@ -49,6 +67,10 @@ void GPUTaskRunner::stop() {
 
 bool GPUTaskRunner::is_running() const {
 	return _running;
+}
+
+bool GPUTaskRunner::is_usable() const {
+	return _device_ready;
 }
 
 void GPUTaskRunner::push(IGPUTask *task) {
@@ -88,6 +110,7 @@ void GPUTaskRunner::thread_func() {
 
 	_storage_buffer_pool.set_rendering_device(_rendering_device);
 	_base_resources.load(*_rendering_device);
+	_device_ready = true;
 
 	StdVector<IGPUTask *> tasks;
 
@@ -123,6 +146,27 @@ void GPUTaskRunner::thread_func() {
 		GPUTaskContext ctx(*_rendering_device, _storage_buffer_pool, _base_resources);
 
 		for (size_t begin_index = 0; begin_index < tasks.size(); begin_index += batch_count) {
+			// Drop tasks nobody waits for anymore, and everything that is left when the engine is shutting down:
+			// neither is worth GPU time, and deleting a task releases whoever waits on it. Doing this per batch keeps
+			// a shutdown bounded by one batch instead of the whole queue.
+			{
+				const bool shutting_down = !_running;
+				size_t kept = begin_index;
+				for (size_t i = begin_index; i < tasks.size(); ++i) {
+					IGPUTask *task = tasks[i];
+					if (shutting_down || task->is_cancelled()) {
+						ZN_DELETE(task);
+						--_pending_count;
+					} else {
+						tasks[kept++] = task;
+					}
+				}
+				tasks.resize(kept);
+				if (begin_index >= tasks.size()) {
+					break;
+				}
+			}
+
 			ZN_PROFILE_SCOPE_NAMED("Batch");
 
 			const size_t end_index = math::min(begin_index + batch_count, tasks.size());
@@ -207,6 +251,7 @@ void GPUTaskRunner::thread_func() {
 	}
 
 	ZN_ASSERT(tasks.size() == 0);
+	_device_ready = false;
 
 	// Cleanup
 
@@ -214,12 +259,7 @@ void GPUTaskRunner::thread_func() {
 		godot::free_rendering_device_rid(*_rendering_device, shared_output_storage_buffer_rid);
 	}
 
-	{
-		MutexLock mlock(_mutex);
-		for (IGPUTask *task : _shared_tasks) {
-			ZN_DELETE(task);
-		}
-	}
+	delete_shared_tasks();
 
 	_base_resources.clear(*_rendering_device);
 
