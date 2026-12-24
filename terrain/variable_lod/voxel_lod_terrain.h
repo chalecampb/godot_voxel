@@ -7,6 +7,7 @@
 #include "../../util/containers/std_map.h"
 #include "../../util/containers/std_unordered_map.h"
 #include "../../util/containers/std_vector.h"
+#include "../../util/thread/mutex.h"
 #include "../voxel_mesh_map.h"
 #include "../voxel_node.h"
 #include "lod_octree.h"
@@ -488,7 +489,9 @@ private:
 	StdVector<FadingDetailTexture> _fading_detail_textures;
 
 #ifdef VOXEL_ENABLE_INSTANCER
+	// Written on the main thread only. Other threads must hold the mutex while using it.
 	VoxelInstancer *_instancer = nullptr;
+	BinaryMutex _instancer_mutex;
 #endif
 
 	Ref<VoxelMesher> _mesher;

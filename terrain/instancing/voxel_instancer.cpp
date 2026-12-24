@@ -17,9 +17,11 @@
 #include "../../util/godot/core/aabb.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/basis.h"
+#include "../../util/godot/core/callable_mp.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/string/format.h"
+#include "../../util/thread/thread.h"
 #include "../fixed_lod/voxel_terrain.h"
 #include "../variable_lod/voxel_lod_terrain.h"
 #include "generate_instances_block_task.h"
@@ -45,24 +47,12 @@
 
 #include <algorithm>
 
-#ifdef ZN_GODOT
-#include <core/os/thread.h>
-#endif
-
 namespace zylann::voxel {
 
 namespace {
 StdVector<Transform3f> &get_tls_transform_cache() {
 	static thread_local StdVector<Transform3f> tls_transform_cache;
 	return tls_transform_cache;
-}
-
-bool is_main_thread() {
-#ifdef ZN_GODOT
-	return ::Thread::is_main_thread();
-#else
-	return true;
-#endif
 }
 } // namespace
 
@@ -187,6 +177,11 @@ void VoxelInstancer::_notification(int p_what) {
 				}
 				_parent = nullptr;
 			}
+			{
+				// Edits of the terrain we left
+				MutexLock mlock(_queued_area_edits_mutex);
+				_queued_area_edits.clear();
+			}
 			break;
 
 		case NOTIFICATION_TRANSFORM_CHANGED: {
@@ -235,6 +230,8 @@ void VoxelInstancer::process() {
 	ZN_PROFILE_SCOPE();
 
 	process_task_results();
+	// After results, so instances which just arrived are checked against the edits too
+	process_queued_area_edits();
 	process_exclusion_refresh();
 
 	if (_parent != nullptr) {
@@ -1408,6 +1405,9 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 
 	ZN_PROFILE_SCOPE();
 
+	// Before the block is saved and removed
+	process_queued_area_edits();
+
 	Lod &lod = _lods[lod_index];
 
 	BufferedTaskScheduler &scheduler = BufferedTaskScheduler::get_for_current_thread();
@@ -1471,6 +1471,8 @@ void VoxelInstancer::save_all_modified_blocks(
 				   _parent->get_class(),
 				   String(VoxelStream::get_class_static()))
 	);
+
+	process_queued_area_edits();
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
@@ -2528,6 +2530,40 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 }
 
 void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
+	// Edits from other threads which came first
+	process_queued_area_edits();
+	apply_area_edit(p_voxel_box);
+}
+
+void VoxelInstancer::queue_area_edit(const Box3i p_voxel_box) {
+	bool too_many;
+	{
+		MutexLock mlock(_queued_area_edits_mutex);
+		_queued_area_edits.push_back(p_voxel_box);
+		too_many = _queued_area_edits.size() == MAX_QUEUED_AREA_EDITS;
+	}
+	if (too_many) {
+		// Processing can be off (process mode, paused tree). Deferred calls still run, so the list doesn't keep
+		// growing.
+		callable_mp(this, &VoxelInstancer::process_queued_area_edits).call_deferred();
+	}
+}
+
+void VoxelInstancer::process_queued_area_edits() {
+	StdVector<Box3i> boxes;
+	{
+		MutexLock mlock(_queued_area_edits_mutex);
+		boxes.swap(_queued_area_edits);
+	}
+	if (_parent == nullptr) {
+		return;
+	}
+	for (const Box3i &box : boxes) {
+		apply_area_edit(box);
+	}
+}
+
+void VoxelInstancer::apply_area_edit(const Box3i p_voxel_box) {
 	drop_unfiltered_transforms_in_area(p_voxel_box);
 	remove_floating_instances(p_voxel_box);
 }
@@ -3529,7 +3565,7 @@ void VoxelInstancer::update_exclusion_cell_size() {
 
 Error VoxelInstancer::set_exclusion_volume(const int64_t key, Ref<VoxelInstancerExclusionVolume> volume) {
 	ERR_FAIL_COND_V_MSG(
-			!is_main_thread(), ERR_UNAUTHORIZED, "Exclusion volumes can only be changed from the main thread"
+			!Thread::is_main_thread(), ERR_UNAUTHORIZED, "Exclusion volumes can only be changed from the main thread"
 	);
 	ERR_FAIL_COND_V(volume.is_null(), ERR_INVALID_PARAMETER);
 
@@ -3563,7 +3599,7 @@ Error VoxelInstancer::set_exclusion_volume(const int64_t key, Ref<VoxelInstancer
 }
 
 bool VoxelInstancer::remove_exclusion_volume(const int64_t key) {
-	ERR_FAIL_COND_V_MSG(!is_main_thread(), false, "Exclusion volumes can only be changed from the main thread");
+	ERR_FAIL_COND_V_MSG(!Thread::is_main_thread(), false, "Exclusion volumes can only be changed from the main thread");
 
 	const InstancerExclusionVolume *previous_ptr = _exclusion_index.get_volume(key);
 	if (previous_ptr == nullptr) {
@@ -3578,7 +3614,7 @@ bool VoxelInstancer::remove_exclusion_volume(const int64_t key) {
 }
 
 void VoxelInstancer::clear_exclusion_volumes() {
-	ERR_FAIL_COND_MSG(!is_main_thread(), "Exclusion volumes can only be changed from the main thread");
+	ERR_FAIL_COND_MSG(!Thread::is_main_thread(), "Exclusion volumes can only be changed from the main thread");
 
 	if (_exclusion_index.get_volume_count() == 0) {
 		return;
