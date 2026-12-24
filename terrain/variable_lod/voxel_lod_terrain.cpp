@@ -34,6 +34,7 @@
 #include "../../util/tasks/async_dependency_tracker.h"
 #include "../../util/thread/mutex.h"
 #include "../../util/thread/rw_lock.h"
+#include "../../util/thread/thread.h"
 #include "../free_mesh_task.h"
 #include "../voxel_save_completion_tracker.h"
 #include "voxel_lod_terrain_update_task.h"
@@ -661,8 +662,18 @@ void VoxelLodTerrain::post_edit_area(Box3i p_box, bool update_mesh) {
 #endif
 
 #ifdef VOXEL_ENABLE_INSTANCER
-	if (_instancer != nullptr && update_mesh) {
-		_instancer->on_area_edited(p_box);
+	if (update_mesh) {
+		if (Thread::is_main_thread()) {
+			if (_instancer != nullptr) {
+				_instancer->on_area_edited(p_box);
+			}
+		} else {
+			// The instancer's blocks belong to the main thread
+			MutexLock mlock(_instancer_mutex);
+			if (_instancer != nullptr) {
+				_instancer->queue_area_edit(p_box);
+			}
+		}
 	}
 #endif
 
@@ -2844,6 +2855,7 @@ void VoxelLodTerrain::set_instancer(VoxelInstancer *instancer) {
 	if (_instancer != nullptr && instancer != nullptr) {
 		ERR_FAIL_COND_MSG(_instancer != nullptr, "No more than one VoxelInstancer per terrain");
 	}
+	MutexLock mlock(_instancer_mutex);
 	_instancer = instancer;
 }
 #endif
