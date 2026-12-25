@@ -10,6 +10,23 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="generate_transforms">
+			<return type="Transform3D[]" />
+			<param index="0" name="surface_arrays" type="Array" />
+			<param index="1" name="block_position" type="Vector3i" />
+			<param index="2" name="lod_index" type="int" />
+			<param index="3" name="layer_id" type="int" />
+			<param index="4" name="block_size" type="float" />
+			<param index="5" name="up_mode" type="int" default="0" />
+			<param index="6" name="voxel_generator" type="VoxelGenerator" default="null" />
+			<description>
+				Returns the instances a [VoxelInstancer] would spawn on one mesh block, relative to the block's origin.
+				[param surface_arrays] are mesh arrays in world units, relative to that origin. [param block_position] is the
+				block's position in blocks of its LOD, [param block_size] its size in world units, and [param layer_id] the
+				library item's ID. [param up_mode] takes the values of [member VoxelInstancer.up_mode]. It may be called
+				from a thread, as long as this resource is not modified meanwhile.
+			</description>
+		</method>
 		<method name="get_voxel_texture_filter_mask" qualifiers="const">
 			<return type="int" />
 			<description>

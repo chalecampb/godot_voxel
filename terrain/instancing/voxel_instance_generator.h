@@ -5,6 +5,7 @@
 #include "../../generators/graph/voxel_graph_function.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/noise.h"
+#include "../../util/godot/core/typed_array.h"
 #include "../../util/math/transform3f.h"
 #include "../../util/math/vector3i.h"
 #include "../../util/thread/short_lock.h"
@@ -50,7 +51,7 @@ public:
 		DIMENSION_COUNT
 	};
 
-	// This API might change so for now it's not exposed to scripts.
+	// Scripts get a narrower form of this, without vertex or index ranges and octants.
 	// Using 32-bit float transforms because those transforms are chunked, so their origins never really need to hold
 	// large coordinates.
 	void generate_transforms(
@@ -207,6 +208,16 @@ private:
 
 	PackedInt32Array _b_get_voxel_material_filter_array() const;
 	void _b_set_voxel_material_filter_array(PackedInt32Array material_indices);
+
+	TypedArray<Transform3D> _b_generate_transforms(
+			Array surface_arrays,
+			Vector3i block_position,
+			int lod_index,
+			int layer_id,
+			float block_size,
+			int up_mode,
+			Ref<VoxelGenerator> voxel_generator
+	);
 
 	static void _bind_methods();
 

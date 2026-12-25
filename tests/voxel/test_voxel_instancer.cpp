@@ -12,6 +12,7 @@
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/conv.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/thread/thread.h"
 
 namespace zylann::voxel::tests {
 
@@ -1651,6 +1652,63 @@ void test_instance_generator_sdf_snap_discard_misses_keeps_seeded_instances() {
 	ZN_TEST_ASSERT(hit_count > 10);
 	ZN_TEST_ASSERT(hit_after_miss);
 	ZN_TEST_ASSERT(kept.size() == hit_count);
+}
+
+void test_instance_generator_script_binding_matches_generate_transforms() {
+	struct L {
+		static TypedArray<Transform3D> call(VoxelInstanceGenerator &generator, const Array &arrays) {
+			return generator.call(
+					"generate_transforms", arrays, Vector3i(2, 0, -3), 2, 5, 128.f, int(UP_MODE_POSITIVE_Y), Variant()
+			);
+		}
+
+		static void assert_equal(const TypedArray<Transform3D> &actual, const StdVector<Transform3f> &expected) {
+			ZN_TEST_ASSERT(actual.size() == static_cast<int>(expected.size()));
+			for (unsigned int i = 0; i < expected.size(); ++i) {
+				ZN_TEST_ASSERT(Transform3D(actual[i]) == to_transform3(expected[i]));
+			}
+		}
+	};
+
+	Ref<VoxelInstanceGenerator> generator =
+			geometry_seeding::make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, 0.5f);
+	const geometry_seeding::GridMesh mesh =
+			geometry_seeding::make_grid_mesh(geometry_seeding::VARIANT_ORIGINAL, 16);
+
+	StdVector<Transform3f> expected;
+	generator->generate_transforms(
+			expected,
+			Vector3i(2, 0, -3),
+			2,
+			5,
+			mesh.arrays,
+			-1,
+			-1,
+			UP_MODE_POSITIVE_Y,
+			0xff,
+			128.f,
+			Ref<VoxelGenerator>()
+	);
+	ZN_TEST_ASSERT(expected.size() > 10);
+	L::assert_equal(L::call(**generator, mesh.arrays), expected);
+
+	// Same result from a thread
+	struct Context {
+		VoxelInstanceGenerator *generator;
+		const Array *arrays;
+		TypedArray<Transform3D> result;
+	};
+	Context context{ generator.ptr(), &mesh.arrays, TypedArray<Transform3D>() };
+	Thread thread;
+	thread.start(
+			[](void *userdata) {
+				Context &c = *static_cast<Context *>(userdata);
+				c.result = L::call(*c.generator, *c.arrays);
+			},
+			&context
+	);
+	thread.wait_to_finish();
+	L::assert_equal(context.result, expected);
 }
 
 } // namespace zylann::voxel::tests

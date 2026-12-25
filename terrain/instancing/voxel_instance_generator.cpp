@@ -2686,8 +2686,62 @@ void VoxelInstanceGenerator::_validate_property(PropertyInfo &p_property) const 
 
 #endif
 
+TypedArray<Transform3D> VoxelInstanceGenerator::_b_generate_transforms(
+		Array surface_arrays,
+		const Vector3i block_position,
+		const int lod_index,
+		const int layer_id,
+		const float block_size,
+		const int up_mode,
+		Ref<VoxelGenerator> voxel_generator
+) {
+	TypedArray<Transform3D> result;
+	ZN_ASSERT_RETURN_V(surface_arrays.size() == ArrayMesh::ARRAY_MAX, result);
+	ZN_ASSERT_RETURN_V(lod_index >= 0, result);
+	ZN_ASSERT_RETURN_V(block_size > 0.f, result);
+	ZN_ASSERT_RETURN_V(up_mode >= 0 && up_mode < UP_MODE_COUNT, result);
+
+	// Local, not thread_local: scripts may call this from any thread
+	StdVector<Transform3f> transforms;
+	generate_transforms(
+			transforms,
+			block_position,
+			lod_index,
+			layer_id,
+			surface_arrays,
+			-1,
+			-1,
+			static_cast<UpMode>(up_mode),
+			0xff,
+			block_size,
+			voxel_generator
+	);
+
+	result.resize(transforms.size());
+	for (unsigned int i = 0; i < transforms.size(); ++i) {
+		result[i] = to_transform3(transforms[i]);
+	}
+	return result;
+}
+
 void VoxelInstanceGenerator::_bind_methods() {
 	using Self = VoxelInstanceGenerator;
+
+	ClassDB::bind_method(
+			D_METHOD(
+					"generate_transforms",
+					"surface_arrays",
+					"block_position",
+					"lod_index",
+					"layer_id",
+					"block_size",
+					"up_mode",
+					"voxel_generator"
+			),
+			&Self::_b_generate_transforms,
+			DEFVAL(int(UP_MODE_POSITIVE_Y)),
+			DEFVAL(Ref<VoxelGenerator>())
+	);
 
 	ClassDB::bind_method(D_METHOD("set_density", "density"), &Self::set_density);
 	ClassDB::bind_method(D_METHOD("get_density"), &Self::get_density);
