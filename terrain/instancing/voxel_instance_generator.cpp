@@ -1,7 +1,10 @@
 #include "voxel_instance_generator.h"
+#include "../../constants/voxel_constants.h"
 #include "../../constants/voxel_string_names.h"
 #include "../../generators/voxel_generator.h"
+#include "../../meshers/voxel_mesher.h"
 #include "../../storage/voxel_buffer.h"
+#include "../../storage/voxel_format.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/classes/engine.h"
@@ -2686,42 +2689,116 @@ void VoxelInstanceGenerator::_validate_property(PropertyInfo &p_property) const 
 
 #endif
 
-TypedArray<Transform3D> VoxelInstanceGenerator::_b_generate_transforms(
-		Array surface_arrays,
+Error VoxelInstanceGenerator::generate_block_transforms(
+		StdVector<Transform3f> &out_transforms,
+		Ref<VoxelGenerator> generator,
+		Ref<VoxelMesher> mesher,
 		const Vector3i block_position,
+		const int mesh_block_size,
 		const int lod_index,
 		const int layer_id,
-		const float block_size,
-		const int up_mode,
-		Ref<VoxelGenerator> voxel_generator
+		const UpMode up_mode,
+		bool *out_meshed
 ) {
-	TypedArray<Transform3D> result;
-	ZN_ASSERT_RETURN_V(surface_arrays.size() == ArrayMesh::ARRAY_MAX, result);
-	ZN_ASSERT_RETURN_V(lod_index >= 0, result);
-	ZN_ASSERT_RETURN_V(block_size > 0.f, result);
-	ZN_ASSERT_RETURN_V(up_mode >= 0 && up_mode < UP_MODE_COUNT, result);
+	ZN_PROFILE_SCOPE();
+	out_transforms.clear();
+	if (out_meshed != nullptr) {
+		*out_meshed = false;
+	}
+	ZN_ASSERT_RETURN_V(generator.is_valid() && mesher.is_valid(), ERR_INVALID_PARAMETER);
+	ZN_ASSERT_RETURN_V(mesh_block_size == 16 || mesh_block_size == 32, ERR_INVALID_PARAMETER);
+	ZN_ASSERT_RETURN_V(
+			lod_index >= 0 && lod_index < static_cast<int>(constants::MAX_LOD), ERR_INVALID_PARAMETER
+	);
+	ZN_ASSERT_RETURN_V(up_mode < UP_MODE_COUNT, ERR_INVALID_PARAMETER);
 
-	// Local, not thread_local: scripts may call this from any thread
-	StdVector<Transform3f> transforms;
+	// Same input as `copy_block_and_neighbors` builds for a block with no cached or edited data: one box covering the
+	// padded mesh block, in the default voxel format
+	const int min_padding = mesher->get_minimum_padding();
+	const int max_padding = mesher->get_maximum_padding();
+	const int channels_mask = mesher->get_used_channels_mask();
+	const Vector3i padded_size = Vector3iUtil::create(mesh_block_size + min_padding + max_padding);
+	const Vector3i origin_in_voxels = block_position * (mesh_block_size << lod_index);
+	const Vector3i padded_origin = origin_in_voxels - Vector3iUtil::create(min_padding << lod_index);
+
+	const VoxelFormat format;
+	VoxelBuffer generated(VoxelBuffer::ALLOCATOR_POOL);
+	generated.create(padded_size, &format);
+	VoxelGenerator::VoxelQueryData query{ generated, padded_origin, static_cast<uint8_t>(lod_index) };
+	if (generator->generate_broad_block(query)) {
+		if (generated.is_uniform(VoxelBuffer::CHANNEL_SDF)) {
+			return OK;
+		}
+	} else {
+		generator->generate_block(query);
+	}
+
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_POOL);
+	voxels.create(padded_size, &format);
+	for (const uint8_t channel_index : VoxelBuffer::mask_to_channels_list(channels_mask)) {
+		voxels.copy_channel_from(generated, Vector3i(), padded_size, Vector3i(), channel_index);
+	}
+
+	// No LOD hint: transition meshes are appended after the regular mesh, which is all the instancer reads
+	const VoxelMesher::Input input{
+		voxels, generator.ptr(), origin_in_voxels, static_cast<uint8_t>(lod_index), false, false, false
+	};
+	VoxelMesher::Output output;
+	mesher->build(output, input);
+	if (out_meshed != nullptr) {
+		*out_meshed = true;
+	}
+	if (output.surfaces.size() == 0 || output.surfaces[0].arrays.is_empty()) {
+		return OK;
+	}
+
 	generate_transforms(
-			transforms,
+			out_transforms,
 			block_position,
 			lod_index,
 			layer_id,
-			surface_arrays,
-			-1,
-			-1,
-			static_cast<UpMode>(up_mode),
+			output.surfaces[0].arrays,
+			output.collision_surface.submesh_vertex_end,
+			output.collision_surface.submesh_index_end,
+			up_mode,
 			0xff,
-			block_size,
-			voxel_generator
+			static_cast<float>(mesh_block_size << lod_index),
+			generator
+	);
+	return OK;
+}
+
+int VoxelInstanceGenerator::_b_generate_block_transforms(
+		TypedArray<Transform3D> out_transforms,
+		Ref<VoxelGenerator> generator,
+		Ref<VoxelMesher> mesher,
+		const Vector3i block_position,
+		const int mesh_block_size,
+		const int lod_index,
+		const int layer_id,
+		const int up_mode
+) {
+	out_transforms.clear();
+	ZN_ASSERT_RETURN_V(up_mode >= 0 && up_mode < UP_MODE_COUNT, ERR_INVALID_PARAMETER);
+
+	// Local, not thread_local: scripts may call this from any thread
+	StdVector<Transform3f> transforms;
+	const Error error = generate_block_transforms(
+			transforms,
+			generator,
+			mesher,
+			block_position,
+			mesh_block_size,
+			lod_index,
+			layer_id,
+			static_cast<UpMode>(up_mode)
 	);
 
-	result.resize(transforms.size());
+	out_transforms.resize(transforms.size());
 	for (unsigned int i = 0; i < transforms.size(); ++i) {
-		result[i] = to_transform3(transforms[i]);
+		out_transforms[i] = to_transform3(transforms[i]);
 	}
-	return result;
+	return error;
 }
 
 void VoxelInstanceGenerator::_bind_methods() {
@@ -2729,18 +2806,18 @@ void VoxelInstanceGenerator::_bind_methods() {
 
 	ClassDB::bind_method(
 			D_METHOD(
-					"generate_transforms",
-					"surface_arrays",
+					"generate_block_transforms",
+					"out_transforms",
+					"generator",
+					"mesher",
 					"block_position",
+					"mesh_block_size",
 					"lod_index",
 					"layer_id",
-					"block_size",
-					"up_mode",
-					"voxel_generator"
+					"up_mode"
 			),
-			&Self::_b_generate_transforms,
-			DEFVAL(int(UP_MODE_POSITIVE_Y)),
-			DEFVAL(Ref<VoxelGenerator>())
+			&Self::_b_generate_block_transforms,
+			DEFVAL(int(UP_MODE_POSITIVE_Y))
 	);
 
 	ClassDB::bind_method(D_METHOD("set_density", "density"), &Self::set_density);

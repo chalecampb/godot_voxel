@@ -1,9 +1,11 @@
 #include "test_voxel_instancer.h"
+#include "../../generators/graph/voxel_generator_graph.h"
 #include "../../generators/voxel_generator.h"
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #include "../../meshers/transvoxel/voxel_mesher_transvoxel.h"
 #endif
 #include "../../storage/voxel_buffer.h"
+#include "../../storage/voxel_format.h"
 #include "../../streams/instance_data.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
 #include "../../util/godot/classes/array_mesh.h"
@@ -1654,12 +1656,86 @@ void test_instance_generator_sdf_snap_discard_misses_keeps_seeded_instances() {
 	ZN_TEST_ASSERT(kept.size() == hit_count);
 }
 
-void test_instance_generator_script_binding_matches_generate_transforms() {
+void test_instance_generator_block_transforms_match_separate_steps() {
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+	// Ground at y = 10
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	{
+		pg::VoxelGraphFunction &g = **generator->get_main_function();
+		const uint32_t n_in_y = g.create_node(pg::VoxelGraphFunction::NODE_INPUT_Y, Vector2());
+		const uint32_t n_plane = g.create_node(pg::VoxelGraphFunction::NODE_SDF_PLANE, Vector2());
+		const uint32_t n_out = g.create_node(pg::VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+		g.add_connection(n_in_y, 0, n_plane, 0);
+		g.set_node_default_input(n_plane, 1, 10.f);
+		g.add_connection(n_plane, 0, n_out, 0);
+		ZN_TEST_ASSERT(generator->compile(false).success);
+	}
+	Ref<VoxelMesherTransvoxel> mesher;
+	mesher.instantiate();
+	Ref<VoxelInstanceGenerator> instance_generator =
+			geometry_seeding::make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, 0.01f);
+
+	const Vector3i block_position(1, 0, -2);
+	const int mesh_block_size = 32;
+	const int lod_index = 2;
+	const int layer_id = 5;
+
+	// The separate steps
+	StdVector<Transform3f> expected;
+	{
+		const int min_padding = mesher->get_minimum_padding();
+		const Vector3i padded_size =
+				Vector3iUtil::create(mesh_block_size + min_padding + static_cast<int>(mesher->get_maximum_padding()));
+		const Vector3i origin = block_position * (mesh_block_size << lod_index);
+		const VoxelFormat format;
+		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+		voxels.create(padded_size, &format);
+		VoxelGenerator::VoxelQueryData query{ voxels,
+											  origin - Vector3iUtil::create(min_padding << lod_index),
+											  lod_index };
+		generator->generate_block(query);
+		const VoxelMesher::Input input{ voxels, generator.ptr(), origin, lod_index, false, false, false };
+		VoxelMesher::Output output;
+		mesher->build(output, input);
+		ZN_TEST_ASSERT(output.surfaces.size() == 1);
+		instance_generator->generate_transforms(
+				expected,
+				block_position,
+				lod_index,
+				layer_id,
+				output.surfaces[0].arrays,
+				-1,
+				-1,
+				UP_MODE_POSITIVE_Y,
+				0xff,
+				128.f,
+				generator
+		);
+		ZN_TEST_ASSERT(expected.size() > 10);
+	}
+
 	struct L {
-		static TypedArray<Transform3D> call(VoxelInstanceGenerator &generator, const Array &arrays) {
-			return generator.call(
-					"generate_transforms", arrays, Vector3i(2, 0, -3), 2, 5, 128.f, int(UP_MODE_POSITIVE_Y), Variant()
+		static TypedArray<Transform3D> call(
+				VoxelInstanceGenerator &instance_generator,
+				const Variant &generator,
+				const Variant &mesher,
+				Vector3i position
+		) {
+			TypedArray<Transform3D> transforms;
+			const Variant error = instance_generator.call(
+					"generate_block_transforms",
+					transforms,
+					generator,
+					mesher,
+					position,
+					32,
+					2,
+					5,
+					int(UP_MODE_POSITIVE_Y)
 			);
+			ZN_TEST_ASSERT(int(error) == OK);
+			return transforms;
 		}
 
 		static void assert_equal(const TypedArray<Transform3D> &actual, const StdVector<Transform3f> &expected) {
@@ -1670,45 +1746,46 @@ void test_instance_generator_script_binding_matches_generate_transforms() {
 		}
 	};
 
-	Ref<VoxelInstanceGenerator> generator =
-			geometry_seeding::make_generator(VoxelInstanceGenerator::EMIT_FROM_FACES, 0.5f);
-	const geometry_seeding::GridMesh mesh =
-			geometry_seeding::make_grid_mesh(geometry_seeding::VARIANT_ORIGINAL, 16);
-
-	StdVector<Transform3f> expected;
-	generator->generate_transforms(
-			expected,
-			Vector3i(2, 0, -3),
-			2,
-			5,
-			mesh.arrays,
-			-1,
-			-1,
-			UP_MODE_POSITIVE_Y,
-			0xff,
-			128.f,
-			Ref<VoxelGenerator>()
-	);
-	ZN_TEST_ASSERT(expected.size() > 10);
-	L::assert_equal(L::call(**generator, mesh.arrays), expected);
+	L::assert_equal(L::call(**instance_generator, generator, mesher, block_position), expected);
 
 	// Same result from a thread
 	struct Context {
-		VoxelInstanceGenerator *generator;
-		const Array *arrays;
+		VoxelInstanceGenerator *instance_generator;
+		Variant generator;
+		Variant mesher;
+		Vector3i position;
 		TypedArray<Transform3D> result;
 	};
-	Context context{ generator.ptr(), &mesh.arrays, TypedArray<Transform3D>() };
+	Context context{ instance_generator.ptr(), generator, mesher, block_position, TypedArray<Transform3D>() };
 	Thread thread;
 	thread.start(
 			[](void *userdata) {
 				Context &c = *static_cast<Context *>(userdata);
-				c.result = L::call(*c.generator, *c.arrays);
+				c.result = L::call(*c.instance_generator, c.generator, c.mesher, c.position);
 			},
 			&context
 	);
 	thread.wait_to_finish();
 	L::assert_equal(context.result, expected);
+
+	// A block of air only is not meshed
+	StdVector<Transform3f> transforms;
+	bool meshed = true;
+	const Error error = instance_generator->generate_block_transforms(
+			transforms,
+			generator,
+			mesher,
+			Vector3i(1, 3, -2),
+			mesh_block_size,
+			lod_index,
+			layer_id,
+			UP_MODE_POSITIVE_Y,
+			&meshed
+	);
+	ZN_TEST_ASSERT(error == OK);
+	ZN_TEST_ASSERT(!meshed);
+	ZN_TEST_ASSERT(transforms.size() == 0);
+#endif
 }
 
 } // namespace zylann::voxel::tests

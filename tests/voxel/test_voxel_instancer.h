@@ -25,7 +25,7 @@ void test_instance_generator_max_slope_noise_properties_round_trip();
 void test_instance_generator_sdf_snap_discard_misses();
 void test_instance_generator_sdf_snap_fallback_picks_nearest_sample();
 void test_instance_generator_sdf_snap_discard_misses_keeps_seeded_instances();
-void test_instance_generator_script_binding_matches_generate_transforms();
+void test_instance_generator_block_transforms_match_separate_steps();
 
 } // namespace zylann::voxel::tests
 

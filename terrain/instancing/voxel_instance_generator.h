@@ -16,6 +16,7 @@
 namespace zylann::voxel {
 
 class VoxelGenerator;
+class VoxelMesher;
 
 // TODO This may have to be moved to the meshing thread some day
 
@@ -71,6 +72,23 @@ public:
 			// This is block size in world space, not relative to LOD index
 			const float block_size,
 			Ref<VoxelGenerator> voxel_generator
+	);
+
+	// Generates, meshes and populates one mesh block of an unedited terrain without a terrain. It follows
+	// `VoxelLodTerrain`'s CPU path, so the transforms (relative to the block's origin) are those its instancer makes.
+	// Blocks the generator reports as uniform are not meshed (`out_meshed` is then false). Returns
+	// `ERR_INVALID_PARAMETER` and no transforms on bad arguments. May be called from any thread while the generator,
+	// the mesher and this resource are not modified.
+	Error generate_block_transforms(
+			StdVector<Transform3f> &out_transforms,
+			Ref<VoxelGenerator> generator,
+			Ref<VoxelMesher> mesher,
+			const Vector3i block_position,
+			const int mesh_block_size,
+			const int lod_index,
+			const int layer_id,
+			const UpMode up_mode,
+			bool *out_meshed = nullptr
 	);
 
 	void set_density(float d);
@@ -209,14 +227,15 @@ private:
 	PackedInt32Array _b_get_voxel_material_filter_array() const;
 	void _b_set_voxel_material_filter_array(PackedInt32Array material_indices);
 
-	TypedArray<Transform3D> _b_generate_transforms(
-			Array surface_arrays,
+	int _b_generate_block_transforms(
+			TypedArray<Transform3D> out_transforms,
+			Ref<VoxelGenerator> generator,
+			Ref<VoxelMesher> mesher,
 			Vector3i block_position,
+			int mesh_block_size,
 			int lod_index,
 			int layer_id,
-			float block_size,
-			int up_mode,
-			Ref<VoxelGenerator> voxel_generator
+			int up_mode
 	);
 
 	static void _bind_methods();
