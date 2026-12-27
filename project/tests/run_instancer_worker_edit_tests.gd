@@ -86,7 +86,7 @@ func _edit_and_query(on_worker: bool) -> Array:
 
 	var transforms = instancer.query_instance_transforms(LAYER, SURFACE)
 	_check(transforms.size() < count_before, "the edit removed instances")
-	transforms.sort_custom(func(a, b): return a.origin < b.origin)
+	transforms.sort_custom(func(a, b): return var_to_str(a) < var_to_str(b))
 
 	viewer.free()
 	terrain.free()
