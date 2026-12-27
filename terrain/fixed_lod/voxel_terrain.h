@@ -9,6 +9,7 @@
 #include "../../util/godot/core/gdvirtual.h"
 #include "../../util/godot/memory.h"
 #include "../../util/math/box3i.h"
+#include "../../util/thread/mutex.h"
 #include "../voxel_data_block_enter_info.h"
 #include "../voxel_mesh_map.h"
 #include "../voxel_node.h"
@@ -370,7 +371,9 @@ private:
 
 	// References to external nodes.
 #ifdef VOXEL_ENABLE_INSTANCER
+	// Written on the main thread only. Other threads must hold the mutex while using it.
 	VoxelInstancer *_instancer = nullptr;
+	BinaryMutex _instancer_mutex;
 #endif
 	VoxelTerrainMultiplayerSynchronizer *_multiplayer_synchronizer = nullptr;
 

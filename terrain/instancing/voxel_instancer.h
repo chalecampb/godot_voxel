@@ -11,6 +11,7 @@
 #include "../../util/godot/direct_multimesh_instance.h"
 #include "../../util/math/box3i.h"
 #include "../../util/memory/memory.h"
+#include "../../util/thread/mutex.h"
 #include "instance_library_item_listener.h"
 #include "instancer_exclusion_index.h"
 #include "up_mode.h"
@@ -149,7 +150,11 @@ public:
 			const int32_t index_range_end
 	);
 	void on_mesh_block_exit(const Vector3i render_grid_position, const unsigned int lod_index);
+	// Handles a terrain edit at once. Main thread only.
 	void on_area_edited(Box3i p_voxel_box);
+	// Same, from any other thread: the edit is handled later on the main thread. The caller must make sure the
+	// instancer isn't detached meanwhile (terrains hold a mutex).
+	void queue_area_edit(const Box3i p_voxel_box);
 	void on_body_removed(Vector3i data_block_position, unsigned int render_block_index, unsigned int instance_index);
 	void on_scene_instance_removed(
 			Vector3i data_block_position,
@@ -207,6 +212,8 @@ private:
 
 	void process();
 	void process_task_results();
+	void process_queued_area_edits();
+	void apply_area_edit(const Box3i p_voxel_box);
 	void process_exclusion_refresh();
 	void process_mesh_lods();
 	void process_collision_distances();
@@ -556,6 +563,11 @@ private:
 	uint32_t _collision_distance_update_budget_microseconds = 500;
 
 	std::shared_ptr<InstancerTaskOutputQueue> _loading_results;
+
+	// Edits made on other threads, not handled yet, in order
+	static const unsigned int MAX_QUEUED_AREA_EDITS = 64;
+	BinaryMutex _queued_area_edits_mutex;
+	StdVector<Box3i> _queued_area_edits;
 
 	InstancerExclusionIndex _exclusion_index;
 	InstancerExclusionRefreshQueue _exclusion_refresh_queue;
