@@ -292,6 +292,7 @@ std::shared_ptr<ComputeShaderResource> ComputeShaderResourceFactory::create_text
 
 	std::shared_ptr<ComputeShaderResource> res = make_shared_instance<ComputeShaderResource>();
 	res->_type = ComputeShaderResourceInternal::TYPE_TEXTURE_2D;
+	res->_source_image = image;
 
 	VoxelEngine::get_singleton().push_gpu_task_f([res, image](GPUTaskContext &ctx) {
 		res->_internal.create_texture_2d(ctx.rendering_device, **image);
@@ -304,6 +305,7 @@ std::shared_ptr<ComputeShaderResource> ComputeShaderResourceFactory::create_text
 
 	std::shared_ptr<ComputeShaderResource> res = make_shared_instance<ComputeShaderResource>();
 	res->_type = ComputeShaderResourceInternal::TYPE_TEXTURE_2D;
+	res->_source_curve = curve;
 
 	VoxelEngine::get_singleton().push_gpu_task_f([res, curve](GPUTaskContext &ctx) {
 		res->_internal.create_texture_2d(ctx.rendering_device, **curve);
@@ -366,6 +368,16 @@ void ComputeShaderResource::update_storage_buffer(
 RID ComputeShaderResource::get_rid() const {
 	// TODO Assert that we are on the GPU tasks thread
 	return _internal.rid;
+}
+
+ComputeShaderResourceInternal ComputeShaderResource::create_texture_copy(RenderingDevice &rd) const {
+	ComputeShaderResourceInternal copy;
+	if (_source_image.is_valid()) {
+		copy.create_texture_2d(rd, **_source_image);
+	} else if (_source_curve.is_valid()) {
+		copy.create_texture_2d(rd, **_source_curve);
+	}
+	return copy;
 }
 
 ComputeShaderResourceInternal::Type ComputeShaderResource::get_type() const {
