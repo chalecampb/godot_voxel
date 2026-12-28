@@ -920,10 +920,12 @@ void get_input_node_ids(
 	});
 }
 
-// Nodes replaced by their function contents during expansion. Cached2D only when `expand_cached_2d` is set.
+// Nodes replaced by their function contents during expansion. Cached2D and SampledRange2D only when
+// `expand_cached_2d` is set.
 inline bool is_function_expansion_node(const uint32_t type_id, const bool expand_cached_2d) {
 	return type_id == VoxelGraphFunction::NODE_FUNCTION ||
-			(expand_cached_2d && type_id == VoxelGraphFunction::NODE_CACHED_2D);
+			(expand_cached_2d &&
+			 (type_id == VoxelGraphFunction::NODE_CACHED_2D || type_id == VoxelGraphFunction::NODE_SAMPLED_RANGE_2D));
 }
 
 CompilationResult make_cached_2d_error(String message, const uint32_t node_id) {
@@ -984,6 +986,32 @@ CompilationResult validate_cached_2d_node(const ProgramGraph::Node &node, const 
 	return CompilationResult::make_success();
 }
 
+// Same checks as the SampledRange2D compile function, for paths that inline the node instead of compiling it.
+CompilationResult validate_sampled_range_2d_node(const ProgramGraph::Node &node, const NodeTypeDB &type_db) {
+	ZN_ASSERT(node.params.size() >= 4);
+	const Ref<VoxelGraphFunction> func = node.params[0];
+	const char *problem = validate_sampled_range_2d(
+			func, node.params[1].operator float(), node.params[2].operator float(), node.params[3].operator float()
+	);
+	if (problem == nullptr) {
+		ProgramGraph expanded;
+		const CompilationResult expand_result =
+				expand_graph(func->get_graph(), expanded, func->get_input_definitions(), nullptr, type_db, nullptr, false);
+		if (!expand_result.success) {
+			return make_cached_2d_error(
+					String("SampledRange2D subgraph: {0} (inner node {1})")
+							.format(varray(expand_result.message, expand_result.node_id)),
+					node.id
+			);
+		}
+		problem = validate_sampled_range_2d_contents(**func, expanded, type_db);
+	}
+	if (problem != nullptr) {
+		return make_cached_2d_error(String("SampledRange2D: ") + problem, node.id);
+	}
+	return CompilationResult::make_success();
+}
+
 // Replaces a function node with its contents in place, with equivalent connections to its surroundings.
 CompilationResult expand_function(
 		ProgramGraph &graph,
@@ -1001,6 +1029,13 @@ CompilationResult expand_function(
 			return valid;
 		}
 	}
+	const bool is_sampled_range = fnode.type_id == VoxelGraphFunction::NODE_SAMPLED_RANGE_2D;
+	if (is_sampled_range) {
+		const CompilationResult valid = validate_sampled_range_2d_node(fnode, type_db);
+		if (!valid.success) {
+			return valid;
+		}
+	}
 	ZN_ASSERT(fnode.params.size() >= 1);
 	Ref<VoxelGraphFunction> function = fnode.params[0];
 
@@ -1011,7 +1046,8 @@ CompilationResult expand_function(
 	// Check I/Os are up to date
 	Span<const VoxelGraphFunction::Port> func_inputs = function->get_input_definitions();
 	Span<const VoxelGraphFunction::Port> func_outputs = function->get_output_definitions();
-	if (func_inputs.size() != fnode.inputs.size()) {
+	// SampledRange2D has fixed x, z and y ports, matched to the function's inputs by type
+	if (!is_sampled_range && func_inputs.size() != fnode.inputs.size()) {
 		return CompilationResult::make_error("Function inputs are not up to date.", node_id);
 	}
 	if (func_outputs.size() != fnode.outputs.size()) {
@@ -1103,7 +1139,7 @@ CompilationResult expand_function(
 	StdVector<StdVector<ProgramGraph::PortLocation>> inputs_to_destinations;
 	inputs_to_destinations.resize(func_inputs.size());
 
-	for (unsigned int input_index = 0; input_index < fnode.inputs.size(); ++input_index) {
+	for (unsigned int input_index = 0; input_index < func_inputs.size(); ++input_index) {
 		StdVector<ProgramGraph::PortLocation> &in_destinations = inputs_to_destinations[input_index];
 
 		ZN_ASSERT(input_index < inputs_node_ids.size());
@@ -1121,12 +1157,14 @@ CompilationResult expand_function(
 	// Create connections coming from nodes connected to inputs of the function.
 	for (unsigned int input_index = 0; input_index < inputs_to_destinations.size(); ++input_index) {
 		const StdVector<ProgramGraph::PortLocation> &destinations = inputs_to_destinations[input_index];
-		const ProgramGraph::Port &port = fnode.inputs[input_index];
+		const unsigned int port_index =
+				is_sampled_range ? get_sampled_range_2d_port(func_inputs[input_index].type) : input_index;
+		const ProgramGraph::Port &port = fnode.inputs[port_index];
 		if (port.connections.size() == 0) {
 			// Assign default input values
 			if (port.autoconnect_hint == VoxelGraphFunction::AUTO_CONNECT_NONE || !fnode.autoconnect_default_inputs) {
-				ZN_ASSERT(input_index < fnode.default_inputs.size());
-				const float defval = fnode.default_inputs[input_index];
+				ZN_ASSERT(port_index < fnode.default_inputs.size());
+				const float defval = fnode.default_inputs[port_index];
 				for (const ProgramGraph::PortLocation &dst : destinations) {
 					ProgramGraph::Node &dst_node = graph.get_node(dst.node_id);
 					ZN_ASSERT(dst.port_index < dst_node.default_inputs.size());
@@ -2274,6 +2312,33 @@ CompilationResult Runtime::compile_preprocessed_graph(
 	CompilationResult result;
 	result.success = true;
 	return result;
+}
+
+// Checks the expanded graph of a SampledRange2D function. Returns a description of what is wrong, or null.
+const char *validate_sampled_range_2d_contents(
+		const VoxelGraphFunction &func,
+		const ProgramGraph &expanded,
+		const NodeTypeDB &type_db
+) {
+	if (expanded.find_node([](const ProgramGraph::Node &node) {
+			return node.type_id == VoxelGraphFunction::NODE_SAMPLED_RANGE_2D;
+		}) != ProgramGraph::NULL_ID) {
+		return "nested SampledRange2D is not supported";
+	}
+	if (expanded.find_node([&type_db, &func](const ProgramGraph::Node &node) {
+			if (type_db.get_type(node.type_id).category != CATEGORY_INPUT) {
+				return false;
+			}
+			for (const VoxelGraphFunction::Port &input : func.get_input_definitions()) {
+				if (input.type == static_cast<VoxelGraphFunction::NodeTypeID>(node.type_id)) {
+					return false;
+				}
+			}
+			return true;
+		}) != ProgramGraph::NULL_ID) {
+		return "the function uses an input missing from its input definitions";
+	}
+	return nullptr;
 }
 
 } // namespace zylann::voxel::pg

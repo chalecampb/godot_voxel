@@ -124,6 +124,9 @@ public:
 		// Native CPU/GPU port of the eroded terrain height graph function (WRLD-08).
 		NODE_ERODED_TERRAIN_HEIGHT,
 
+		// A 2D function evaluated exactly, whose range analysis samples it over the queried box (NGP #2230)
+		NODE_SAMPLED_RANGE_2D,
+
 		NODE_TYPE_COUNT
 	};
 

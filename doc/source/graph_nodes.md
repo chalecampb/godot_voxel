@@ -17,6 +17,18 @@ Parameters: `function`, `spacing`, `max_tiles`
 
 Evaluates a 2D [VoxelGraphFunction](api/VoxelGraphFunction.md) with inputs `InputX` and `InputZ` and one output, through a cache of its values on a lattice of nodes spaced by `spacing`. Positions between nodes are interpolated bilinearly. Nodes are computed when first needed and kept in a bounded least-recently-used cache of `max_tiles` tiles of 8x8 nodes. Use it when the same 2D function is sampled many times, such as heightmaps reused across a column of blocks. The function may only use `InputX` and `InputZ`, and cannot contain another Cached2D node. In shaders, the function is inlined and evaluated exactly at every position, so shader results can differ slightly from the interpolated CPU values.
 
+### SampledRange2D
+
+Inputs: `x`, `z`, `y`
+Outputs: `out`
+Parameters: `function`, `sample_spacing`, `margin`, `max_box_size`
+
+Evaluates a 2D [VoxelGraphFunction](api/VoxelGraphFunction.md) with inputs `InputX`, `InputZ`, optionally `InputY`, and one output. Values are exact, the same as inlining the function. Range analysis, which lets the generator skip empty blocks, answers differently: it samples the function over the queried X/Z box, edges included, with samples at most `sample_spacing` apart, and widens the minimum and maximum by `margin`. This is much tighter than ordinary range analysis of complex functions, but it is only correct if the function cannot go further than `margin` outside the values of neighbouring samples.
+
+The optional `y` input is sampled at both ends of its range only. **The function must be monotone in `InputY`**: otherwise the range is wrong and blocks containing a surface may be skipped.
+
+Boxes wider than `max_box_size`, and non-finite inputs or values, fall back to ordinary range analysis. Nothing is stored between blocks. The function cannot contain another SampledRange2D node. In shaders, the function is inlined.
+
 ### ScriptGraphTexture2D
 
 
