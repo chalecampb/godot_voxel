@@ -214,7 +214,8 @@ void test_sampled_range_2d_falls_back_to_range_analysis() {
 	ZN_TEST_ASSERT(range.min == ordinary.min);
 	ZN_TEST_ASSERT(range.max == ordinary.max);
 
-	// Non-finite input: x * 1e30 * 1e30 overflows
+	// Non-finite input: x * 1e30 * 1e30 overflows. Ordinary range analysis of h then finds an unbounded range because of
+	// x - x, while a sampled range would be bounded.
 	Graph overflow = make_graph(func, true, true);
 	Ref<VoxelGraphFunction> g = overflow.generator->get_main_function();
 	const uint32_t huge = add_scaled(**g, add_scaled(**g, overflow.x, 1e30f), 1e30f);
@@ -223,7 +224,7 @@ void test_sampled_range_2d_falls_back_to_range_analysis() {
 	ZN_TEST_ASSERT(overflow.generator->compile(true).success);
 	const math::Interval unbounded =
 			overflow.generator->debug_analyze_range(Vector3i(1, 0, 1), Vector3i(16, 4, 16), false);
-	ZN_TEST_ASSERT(!std::isfinite(unbounded.min) || !std::isfinite(unbounded.max));
+	ZN_TEST_ASSERT(unbounded == math::Interval::from_infinity());
 }
 
 // Requirements: WRLD-36

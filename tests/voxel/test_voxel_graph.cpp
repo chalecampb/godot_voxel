@@ -3751,6 +3751,16 @@ void test_interval_zero_times_unbounded() {
 	ZN_TEST_ASSERT(div.min == -inf && div.max == inf);
 	const Interval l = math::lerp(Interval::from_infinity(), Interval::from_infinity(), zero);
 	ZN_TEST_ASSERT(!std::isnan(l.min) && !std::isnan(l.max));
+
+	// A value that overflowed is a single infinite value
+	const Interval overflowed = Interval::from_single_value(inf);
+	const Interval unknown = Interval::from_infinity();
+	ZN_TEST_ASSERT(overflowed - overflowed == unknown);
+	ZN_TEST_ASSERT(overflowed + (-overflowed) == unknown);
+	ZN_TEST_ASSERT(overflowed - inf == unknown);
+	ZN_TEST_ASSERT(overflowed + (-inf) == unknown);
+	ZN_TEST_ASSERT(math::sin(overflowed) == Interval(-1, 1));
+	ZN_TEST_ASSERT(math::sin(-overflowed) == Interval(-1, 1));
 }
 
 // SDF = y - 100 * smoothstep(0, 1, U * 0 + 5), where U has an unbounded range: pow(x, 1.35) for x > 0 (decimal powers

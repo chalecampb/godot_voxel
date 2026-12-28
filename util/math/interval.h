@@ -64,6 +64,14 @@ struct IntervalT {
 		return IntervalT(-std::numeric_limits<T>::infinity(), std::numeric_limits<T>::infinity());
 	}
 
+	// For results where infinities can cancel out (infinite minus infinite is NaN). The range is then unknown.
+	inline static IntervalT from_bounds_or_infinity(T p_min, T p_max) {
+		if (interval_impl::is_nan(p_min) || interval_impl::is_nan(p_max)) {
+			return from_infinity();
+		}
+		return IntervalT(p_min, p_max);
+	}
+
 	inline static IntervalT from_union(const IntervalT a, const IntervalT b) {
 		return IntervalT(math::min(a.min, b.min), math::max(a.max, b.max));
 	}
@@ -114,11 +122,11 @@ struct IntervalT {
 	}
 
 	inline IntervalT operator+(T x) const {
-		return IntervalT{ min + x, max + x };
+		return from_bounds_or_infinity(min + x, max + x);
 	}
 
 	inline IntervalT operator+(const IntervalT &other) const {
-		return IntervalT{ min + other.min, max + other.max };
+		return from_bounds_or_infinity(min + other.min, max + other.max);
 	}
 
 	inline void operator+=(const IntervalT &other) {
@@ -126,11 +134,11 @@ struct IntervalT {
 	}
 
 	inline IntervalT operator-(T x) const {
-		return IntervalT{ min - x, max - x };
+		return from_bounds_or_infinity(min - x, max - x);
 	}
 
 	inline IntervalT operator-(const IntervalT &other) const {
-		return IntervalT{ min - other.max, max - other.min };
+		return from_bounds_or_infinity(min - other.max, max - other.min);
 	}
 
 	inline IntervalT operator-() const {
@@ -307,12 +315,15 @@ inline IntervalT<T> lerp(const IntervalT<T> &a, const IntervalT<T> &b, const Int
 template <typename T>
 inline IntervalT<T> sin(const IntervalT<T> &i) {
 	if (i.is_single_value()) {
-		return IntervalT<T>::from_single_value(sin(i.min));
-	} else {
-		// TODO more precision
-		// Simplified
-		return IntervalT<T>(-1, 1);
+		const T v = sin(i.min);
+		// The sine of an infinite value is NaN
+		if (!interval_impl::is_nan(v)) {
+			return IntervalT<T>::from_single_value(v);
+		}
 	}
+	// TODO more precision
+	// Simplified
+	return IntervalT<T>(-1, 1);
 }
 
 template <typename T>
