@@ -173,6 +173,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
+	VOXEL_TEST(test_instance_generator_min_height_noise_default_is_inert);
+	VOXEL_TEST(test_instance_generator_min_height_noise_moves_the_limit);
+	VOXEL_TEST(test_instance_generator_min_height_noise_is_world_space_across_blocks_and_lod);
+	VOXEL_TEST(test_instance_generator_min_height_noise_is_deterministic);
+	VOXEL_TEST(test_instance_generator_min_height_noise_with_falloff);
+	VOXEL_TEST(test_instance_generator_min_height_noise_properties_round_trip);
 #endif
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);

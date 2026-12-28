@@ -112,6 +112,7 @@ public:
 	StringName density;
 	StringName noise_dimension;
 	StringName noise_on_scale;
+	StringName min_height_noise_distance;
 
 	StringName add_child;
 };

@@ -124,6 +124,7 @@ VoxelStringNames::VoxelStringNames() {
 	density = StringName("density");
 	noise_dimension = StringName("noise_dimension");
 	noise_on_scale = StringName("noise_on_scale");
+	min_height_noise_distance = StringName("min_height_noise_distance");
 
 	add_child = StringName("add_child");
 }

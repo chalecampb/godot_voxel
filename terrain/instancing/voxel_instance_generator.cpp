@@ -892,6 +892,33 @@ struct LinearFalloffRange {
 		}
 		return false;
 	}
+
+	// Value from which the lower edge of the range cannot discard a candidate, whatever the offset applied to that edge
+	// by `should_discard_with_min_offset`, provided the offset is at most `max_offset` in magnitude.
+	inline float get_min_edge_clear_value(const float max_offset) const {
+		return min1 + max_offset;
+	}
+
+	// Same as `should_discard`, with the lower edge of the range (minimum and its falloff band) moved by `offset`. The
+	// falloff band keeps its width.
+	inline bool should_discard_with_min_offset(const float v, const float offset, RandomPCG &rng) const {
+		const float shifted_min0 = min0 + offset;
+		const float shifted_min1 = min1 + offset;
+		if (v < shifted_min0 || v > max1) {
+			return true;
+		}
+		if (v < shifted_min1) {
+			const float d = (v - shifted_min0) / min_falloff;
+			const float n = rng.randf();
+			// Squared for the same reason as in `should_discard`
+			return n > d * d;
+		} else if (v > max0) {
+			const float d = (max1 - v) / max_falloff;
+			const float n = rng.randf();
+			return n > d * d;
+		}
+		return false;
+	}
 };
 
 struct AngularFalloffRange {
@@ -1147,10 +1174,14 @@ void VoxelInstanceGenerator::generate_transforms(
 	// get modified with relatively no harm, but the pointers can't)
 	Ref<pg::VoxelGraphFunction> noise_graph;
 	Ref<Noise> noise;
+	Ref<Noise> min_height_noise;
+	float min_height_noise_distance;
 	{
 		ShortLockScope slock(_ptr_settings_lock);
 		noise = _noise;
 		noise_graph = _noise_graph;
+		min_height_noise = _min_height_noise;
+		min_height_noise_distance = _min_height_noise_distance;
 	}
 
 	StdVector<float> &noise_cache = g_noise_cache;
@@ -1286,6 +1317,13 @@ void VoxelInstanceGenerator::generate_transforms(
 			_min_height != std::numeric_limits<float>::min() || _max_height != std::numeric_limits<float>::max();
 	const LinearFalloffRange height_filter(_min_height, _max_height, _min_height_falloff, _max_height_falloff);
 
+	// Without a minimum height there is no edge to move
+	const bool min_height_noise_active = _min_height != std::numeric_limits<float>::min() &&
+			min_height_noise.is_valid() && min_height_noise_distance > 0.f;
+	// Candidates from this height are not affected by the noise, so it is not sampled for them
+	const float min_height_noise_clear_value =
+			min_height_noise_active ? height_filter.get_min_edge_clear_value(min_height_noise_distance) : 0.f;
+
 	const Vector3f fixed_look_axis = up_mode == UP_MODE_POSITIVE_Y ? Vector3f(1, 0, 0) : Vector3f(0, 1, 0);
 	const Vector3f fixed_look_axis_alternative = up_mode == UP_MODE_POSITIVE_Y ? Vector3f(0, 1, 0) : Vector3f(1, 0, 0);
 	const Vector3f mesh_block_origin = to_vec3f(grid_position * block_size);
@@ -1358,7 +1396,20 @@ void VoxelInstanceGenerator::generate_transforms(
 				y = sphere_distance;
 			}
 
-			if (height_filter.should_discard(y, pcg1)) {
+			if (min_height_noise_active && y < min_height_noise_clear_value) {
+				// The lower edge of the height range is moved by coherent noise sampled at the world position of the
+				// candidate, the same position convention as the other noise of this generator
+				const Vector3 pos = to_vec3(t.origin) + mesh_block_origin_d;
+				const float n = math::clamp(
+						_noise_dimension == DIMENSION_2D ? float(min_height_noise->get_noise_2d(pos.x, pos.z))
+														 : float(min_height_noise->get_noise_3d(pos.x, pos.y, pos.z)),
+						-1.f,
+						1.f
+				);
+				if (height_filter.should_discard_with_min_offset(y, min_height_noise_distance * n, pcg1)) {
+					continue;
+				}
+			} else if (height_filter.should_discard(y, pcg1)) {
 				continue;
 			}
 		}
@@ -1612,6 +1663,55 @@ void VoxelInstanceGenerator::set_max_slope_falloff_degrees(float p_degrees) {
 
 float VoxelInstanceGenerator::get_max_slope_falloff_degrees() const {
 	return _max_slope_falloff_degrees;
+}
+
+void VoxelInstanceGenerator::set_min_height_noise(Ref<Noise> noise) {
+	{
+		ShortLockScope slock(_ptr_settings_lock);
+
+		if (_min_height_noise == noise) {
+			return;
+		}
+		// The handler is distinct from the one of `noise`, so that both can be assigned the same resource
+		if (_min_height_noise.is_valid()) {
+			_min_height_noise->disconnect(
+					VoxelStringNames::get_singleton().changed,
+					callable_mp(this, &VoxelInstanceGenerator::_on_min_height_noise_changed)
+			);
+		}
+		_min_height_noise = noise;
+		if (_min_height_noise.is_valid()) {
+			_min_height_noise->connect(
+					VoxelStringNames::get_singleton().changed,
+					callable_mp(this, &VoxelInstanceGenerator::_on_min_height_noise_changed)
+			);
+		}
+	}
+	// Emit signal outside of the locked region to avoid eventual deadlocks if handlers want to access the property
+	emit_changed();
+	notify_property_list_changed();
+}
+
+Ref<Noise> VoxelInstanceGenerator::get_min_height_noise() const {
+	ShortLockScope slock(_ptr_settings_lock);
+	return _min_height_noise;
+}
+
+void VoxelInstanceGenerator::set_min_height_noise_distance(float p_distance) {
+	const float distance = math::max(p_distance, 0.f);
+	{
+		ShortLockScope slock(_ptr_settings_lock);
+		if (distance == _min_height_noise_distance) {
+			return;
+		}
+		_min_height_noise_distance = distance;
+	}
+	emit_changed();
+}
+
+float VoxelInstanceGenerator::get_min_height_noise_distance() const {
+	ShortLockScope slock(_ptr_settings_lock);
+	return _min_height_noise_distance;
 }
 
 void VoxelInstanceGenerator::set_min_height(float h) {
@@ -1925,6 +2025,10 @@ void VoxelInstanceGenerator::_b_set_voxel_material_filter_array(PackedInt32Array
 	set_voxel_material_filter_mask(mask);
 }
 
+void VoxelInstanceGenerator::_on_min_height_noise_changed() {
+	emit_changed();
+}
+
 void VoxelInstanceGenerator::_on_noise_changed() {
 	emit_changed();
 }
@@ -1985,9 +2089,19 @@ void VoxelInstanceGenerator::_validate_property(PropertyInfo &p_property) const 
 		return;
 	}
 
+	if (p_property.name == sn.min_height_noise_distance) {
+		if (_min_height_noise.is_null()) {
+			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		}
+		return;
+	}
+
 	if (_noise.is_null() && _noise_graph.is_null()) {
 		if (p_property.name == sn.noise_dimension) {
-			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+			// The dimension also applies to `min_height_noise`
+			if (_min_height_noise.is_null()) {
+				p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+			}
 			return;
 		}
 
@@ -2041,6 +2155,12 @@ void VoxelInstanceGenerator::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_max_slope_falloff_degrees", "degrees"), &Self::set_max_slope_falloff_degrees);
 	ClassDB::bind_method(D_METHOD("get_max_slope_falloff_degrees"), &Self::get_max_slope_falloff_degrees);
+
+	ClassDB::bind_method(D_METHOD("set_min_height_noise", "noise"), &Self::set_min_height_noise);
+	ClassDB::bind_method(D_METHOD("get_min_height_noise"), &Self::get_min_height_noise);
+
+	ClassDB::bind_method(D_METHOD("set_min_height_noise_distance", "distance"), &Self::set_min_height_noise_distance);
+	ClassDB::bind_method(D_METHOD("get_min_height_noise_distance"), &Self::get_min_height_noise_distance);
 
 	ClassDB::bind_method(D_METHOD("set_min_height", "height"), &Self::set_min_height);
 	ClassDB::bind_method(D_METHOD("get_min_height"), &Self::get_min_height);
@@ -2209,6 +2329,16 @@ void VoxelInstanceGenerator::_bind_methods() {
 	);
 	ADD_PROPERTY(
 			PropertyInfo(Variant::FLOAT, "max_height_falloff"), "set_max_height_falloff", "get_max_height_falloff"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::OBJECT, "min_height_noise", PROPERTY_HINT_RESOURCE_TYPE, Noise::get_class_static()),
+			"set_min_height_noise",
+			"get_min_height_noise"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::FLOAT, "min_height_noise_distance", PROPERTY_HINT_RANGE, "0.0, 100.0, 0.1, or_greater"),
+			"set_min_height_noise_distance",
+			"get_min_height_noise_distance"
 	);
 
 	ADD_GROUP("Noise filtering", "");
