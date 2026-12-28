@@ -16,6 +16,7 @@
 #include "nodes/noise.h"
 #include "nodes/outputs.h"
 #include "nodes/plane_envelope.h"
+#include "nodes/sampled_range_2d.h"
 #include "nodes/sdf.h"
 
 namespace zylann::voxel::pg {
@@ -77,6 +78,7 @@ NodeTypeDB::NodeTypeDB() {
 	// but I find that the data struct approach is kinda convenient too?
 
 	register_cached_2d_nodes(types);
+	register_sampled_range_2d_nodes(types);
 	register_curve_node(types);
 	register_image_nodes(types);
 	register_input_nodes(types);

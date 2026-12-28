@@ -457,13 +457,15 @@
 		</constant>
 		<constant name="NODE_PLANE_ENVELOPE_2D" value="64" enum="NodeTypeID">
 		</constant>
-		<constant name="NODE_TYPE_COUNT" value="68" enum="NodeTypeID">
+		<constant name="NODE_TYPE_COUNT" value="69" enum="NodeTypeID">
 		</constant>
 		<constant name="NODE_FAST_NOISE_2_2D" value="65" enum="NodeTypeID">
 		</constant>
 		<constant name="NODE_FAST_NOISE_2_3D" value="66" enum="NodeTypeID">
 		</constant>
 		<constant name="NODE_ERODED_TERRAIN_HEIGHT" value="67" enum="NodeTypeID">
+		</constant>
+		<constant name="NODE_SAMPLED_RANGE_2D" value="68" enum="NodeTypeID">
 		</constant>
 	</constants>
 </class>

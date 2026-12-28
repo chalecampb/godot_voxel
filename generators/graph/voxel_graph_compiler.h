@@ -34,6 +34,55 @@ inline bool has_cached_2d_signature(const VoxelGraphFunction &func) {
 			input_defs[1].type == VoxelGraphFunction::NODE_INPUT_Z && output_defs.size() == 1;
 }
 
+// Node port feeding a SampledRange2D function input of this type: x, z or y. -1 if the type is not allowed.
+inline int get_sampled_range_2d_port(VoxelGraphFunction::NodeTypeID input_type) {
+	switch (input_type) {
+		case VoxelGraphFunction::NODE_INPUT_X:
+			return 0;
+		case VoxelGraphFunction::NODE_INPUT_Z:
+			return 1;
+		case VoxelGraphFunction::NODE_INPUT_Y:
+			return 2;
+		default:
+			return -1;
+	}
+}
+
+// Returns a description of what is wrong with a SampledRange2D node's parameters, or null.
+inline const char *validate_sampled_range_2d(
+		const Ref<VoxelGraphFunction> &func,
+		float sample_spacing,
+		float margin,
+		float max_box_size
+) {
+	if (func.is_null()) {
+		return "function is null";
+	}
+	if (!(sample_spacing >= 0.25f && sample_spacing <= 1024.f)) {
+		return "sample_spacing must be between 0.25 and 1024";
+	}
+	if (!(margin >= 0.f && margin <= 1e6f)) {
+		return "margin must be zero or positive";
+	}
+	if (!(max_box_size >= 0.f && max_box_size <= sample_spacing * 512.f)) {
+		return "max_box_size must be between 0 and 512 times sample_spacing";
+	}
+	const Span<const VoxelGraphFunction::Port> inputs = func->get_input_definitions();
+	unsigned int port_mask = 0;
+	for (unsigned int i = 0; i < inputs.size(); ++i) {
+		const int port = get_sampled_range_2d_port(inputs[i].type);
+		if (port < 0 || (port_mask & (1 << port)) != 0) {
+			port_mask = 0;
+			break;
+		}
+		port_mask |= 1 << port;
+	}
+	if ((port_mask != 0b011 && port_mask != 0b111) || func->get_output_definitions().size() != 1) {
+		return "the function must have inputs InputX, InputZ, optionally InputY, and exactly one output";
+	}
+	return nullptr;
+}
+
 // The pieces of the equivalence merge pass of `expand_graph`, declared here for tests.
 struct NodePair {
 	uint32_t node1_id; // On node1's branch
@@ -60,7 +109,8 @@ void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info);
 
 // Pre-processes the graph and applies some optimizations before doing the main compilation pass.
 // This can involve some nodes getting removed or replaced with new ones.
-// If `expand_cached_2d` is true, Cached2D nodes are inlined as exact copies of their function (used for shaders).
+// If `expand_cached_2d` is true, Cached2D and SampledRange2D nodes are inlined as exact copies of their function
+// (used for shaders).
 CompilationResult expand_graph(
 		const ProgramGraph &graph,
 		ProgramGraph &expanded_graph,
@@ -70,6 +120,13 @@ CompilationResult expand_graph(
 		GraphRemappingInfo *remap_info,
 		const bool debug,
 		const bool expand_cached_2d = false
+);
+
+// Checks the expanded graph of a SampledRange2D function. Returns a description of what is wrong, or null.
+const char *validate_sampled_range_2d_contents(
+		const VoxelGraphFunction &func,
+		const ProgramGraph &expanded,
+		const NodeTypeDB &type_db
 );
 
 // Functions usable by node implementations during the compilation stage

@@ -571,6 +571,15 @@ void VoxelGraphFunction::set_node_param_unchecked(
 		return;
 	}
 
+	if (node.type_id == VoxelGraphFunction::NODE_SAMPLED_RANGE_2D && param_index == 0) {
+		Ref<VoxelGraphFunction> func = value;
+		ERR_FAIL_COND_MSG(
+				func.is_valid() && (func.ptr() == this || func->contains_reference_to_function(*this)),
+				String("A SampledRange2D node cannot use a {0} that refers back to it, directly or indirectly.")
+						.format(varray(VoxelGraphFunction::get_class_static()))
+		);
+	}
+
 	if (node.type_id == VoxelGraphFunction::NODE_CACHED_2D && param_index == 0) {
 		// A Cached2D function must not reach this function, directly or through other functions
 		Ref<VoxelGraphFunction> func = value;
@@ -1670,7 +1679,8 @@ bool VoxelGraphFunction::contains_reference_to_function(const VoxelGraphFunction
 	);
 
 	const uint32_t id = _graph.find_node([&p_func, max_recursion](const ProgramGraph::Node &node) {
-		if (node.type_id == VoxelGraphFunction::NODE_FUNCTION || node.type_id == VoxelGraphFunction::NODE_CACHED_2D) {
+		if (node.type_id == VoxelGraphFunction::NODE_FUNCTION || node.type_id == VoxelGraphFunction::NODE_CACHED_2D ||
+			node.type_id == VoxelGraphFunction::NODE_SAMPLED_RANGE_2D) {
 			ZN_ASSERT(node.params.size() >= 1);
 			Ref<VoxelGraphFunction> func = node.params[0];
 			if (func.ptr() == &p_func) {
@@ -2377,6 +2387,7 @@ void VoxelGraphFunction::_bind_methods() {
 BIND_ENUM_CONSTANT(NODE_SLOPE_CELL_NOISE_2D);
 BIND_ENUM_CONSTANT(NODE_HASH_CELLULAR_2D);
 BIND_ENUM_CONSTANT(NODE_PLANE_ENVELOPE_2D);
+	BIND_ENUM_CONSTANT(NODE_SAMPLED_RANGE_2D);
 	BIND_ENUM_CONSTANT(NODE_TYPE_COUNT);
 #ifdef VOXEL_ENABLE_FAST_NOISE_2
 	BIND_ENUM_CONSTANT(NODE_FAST_NOISE_2_2D);
