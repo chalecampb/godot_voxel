@@ -353,6 +353,10 @@ void MeshBlockTask::run(zylann::ThreadedTaskContext &ctx) {
 	if (block_generation_use_gpu) {
 		if (_stage == 0) {
 			gather_voxels_gpu(ctx);
+			if (ctx.status == ThreadedTaskContext::STATUS_TAKEN_OUT) {
+				// The GPU task owns this task now and may already be running it again on another thread
+				return;
+			}
 		}
 		if (_stage == 1) {
 			GenerateBlockGPUTaskResult::convert_to_voxel_buffer(to_span(_gpu_generation_results), _voxels);
