@@ -208,6 +208,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_gpu_generation_min_lod.cpp",
             "tests/voxel/test_octree.cpp",
             "tests/voxel/test_raycast.cpp",
+            "tests/voxel/test_sampled_range_2d.cpp",
             "tests/voxel/test_region_file.cpp",
             "tests/voxel/test_storage_funcs.cpp",
             "tests/voxel/test_task_priority_lod.cpp",

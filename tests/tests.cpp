@@ -17,6 +17,7 @@
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_collision_block_publication.h"
 #include "voxel/test_cached_2d.h"
+#include "voxel/test_sampled_range_2d.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_cell_noise_nodes.h"
 #include "voxel/test_plane_envelope_node.h"
@@ -161,6 +162,16 @@ VOXEL_TEST(test_plane_envelope_shader);
 	VOXEL_TEST(test_hash_2d_node_matches_reference);
 	VOXEL_TEST(test_hash_2d_node_range);
 	VOXEL_TEST(test_hash_2d_node_shader_generation);
+	VOXEL_TEST(test_sampled_range_2d_values_equal_the_inlined_function);
+	VOXEL_TEST(test_sampled_range_2d_range_is_sampled_values_plus_margin);
+	VOXEL_TEST(test_sampled_range_2d_range_covers_both_ends_of_y);
+	VOXEL_TEST(test_sampled_range_2d_falls_back_to_range_analysis);
+	VOXEL_TEST(test_sampled_range_2d_is_thread_safe);
+	VOXEL_TEST(test_sampled_range_2d_rejects_empty_blocks_only);
+	VOXEL_TEST(test_sampled_range_2d_rejects_invalid_setup);
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_sampled_range_2d_shader_equals_function_expansion);
+#endif
 	VOXEL_TEST(test_cached_2d_cache_levels_follow_the_function);
 	VOXEL_TEST(test_cached_2d_cache_finest_level_halves_the_error_at_a_step);
 	VOXEL_TEST(test_cached_2d_cache_global_stats_count_tiles);
