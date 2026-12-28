@@ -17,6 +17,7 @@
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
+#include "voxel/test_gpu_generation_min_lod.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
@@ -117,6 +118,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_unordered_remove_if);
 	VOXEL_TEST(test_instance_data_serialization);
 	VOXEL_TEST(test_transform_3d_array_zxy);
+	VOXEL_TEST(test_gpu_generation_min_lod_default_routes_every_lod_like_before);
+	VOXEL_TEST(test_gpu_generation_min_lod_splits_generation_by_lod);
+#ifdef VOXEL_ENABLE_GPU
+	VOXEL_TEST(test_gpu_generation_min_lod_property_of_lod_terrain);
+#endif
 	VOXEL_TEST(test_octree_update);
 	VOXEL_TEST(test_octree_find_in_box);
 	VOXEL_TEST(test_get_curve_monotonic_sections);
