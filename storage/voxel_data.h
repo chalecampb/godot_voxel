@@ -3,6 +3,7 @@
 
 #include "../generators/voxel_generator.h"
 #include "../streams/voxel_stream.h"
+#include "../util/containers/std_unordered_set.h"
 #include "../util/thread/mutex.h"
 #include "../util/thread/spatial_lock_3d.h"
 #include "voxel_data_map.h"
@@ -240,6 +241,9 @@ public:
 	// This is mainly used for debugging so it isn't optimal, don't use this if you plan to query many blocks.
 	bool has_block(Vector3i bpos, unsigned int lod_index) const;
 
+	// Gets the number of LOD cascades deferred because their parent block was not loaded when they were cascaded.
+	unsigned int get_deferred_cascade_count() const;
+
 	// Tests if all blocks in an area are loaded. If any isn't, returns false. Otherwise, returns true.
 	// Accounts for data boundaries, but is slower as a result.
 	bool has_all_blocks_in_area(Box3i data_blocks_box, unsigned int lod_index) const;
@@ -257,8 +261,15 @@ public:
 	};
 
 	// Updates the LODs of all blocks at given positions, and resets their flags telling that they need LOD updates.
-	// Optionally, returns a list of affected block positions.
-	void update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector<BlockLocation> *out_updated_blocks);
+	// Optionally, returns a list of affected block positions (`out_updated_blocks`).
+	// Optionally, returns only the blocks at LOD1 and above that were cascaded because a deferred cascade resumed
+	// (`out_resumed_blocks`). Ordinary edits, including those cascading into already loaded parents, are not reported
+	// there.
+	void update_lods(
+			Span<const Vector3i> modified_lod0_blocks,
+			StdVector<BlockLocation> *out_updated_blocks,
+			StdVector<BlockLocation> *out_resumed_blocks = nullptr
+	);
 
 	struct BlockToSave {
 		std::shared_ptr<VoxelBuffer> voxels;
@@ -386,6 +397,12 @@ private:
 		// This should be used when reading or writing voxels/metadata in blocks. It uses block coordinates as
 		// spatial unit.
 		mutable SpatialLock3D spatial_lock;
+
+		// Block positions at this LOD whose downscale into LOD+1 is pending, because that parent block was not loaded
+		// when they were cascaded. Guarded by the mutex, which is a leaf lock: never held while taking spatial or map
+		// locks.
+		StdUnorderedSet<Vector3i> deferred_cascade_sources;
+		mutable BinaryMutex deferred_cascade_mutex;
 	};
 
 	static void pre_generate_box(
