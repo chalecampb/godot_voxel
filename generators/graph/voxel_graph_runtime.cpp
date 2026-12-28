@@ -275,6 +275,7 @@ void Runtime::generate_single(State &state, Span<const float> inputs, const Exec
 }
 
 void Runtime::prepare_state(State &state, unsigned int buffer_size, bool with_profiling) const {
+	state.lod = 0;
 	// Allocate memory
 
 	const unsigned int old_buffer_data_count = state.buffer_datas.size();
@@ -504,7 +505,7 @@ void Runtime::generate_set(
 
 		// TODO Buffers will stay bound if this error occurs!
 		ZN_ASSERT_RETURN(node_type.process_buffer_func != nullptr);
-		ProcessBufferContext ctx(op_inputs, op_outputs, op_params, buffers, p_execution_map != nullptr);
+		ProcessBufferContext ctx(op_inputs, op_outputs, op_params, buffers, p_execution_map != nullptr, state.lod);
 		node_type.process_buffer_func(ctx);
 
 #ifdef TOOLS_ENABLED
@@ -566,7 +567,7 @@ void Runtime::analyze_range(State &state, Span<const math::Interval> p_inputs) c
 		Span<const uint8_t> op_params = read_params(operations, pc);
 
 		ZN_ASSERT_RETURN(node_type.range_analysis_func != nullptr);
-		RangeAnalysisContext ctx(op_inputs, op_outputs, op_params, ranges, buffers);
+		RangeAnalysisContext ctx(op_inputs, op_outputs, op_params, ranges, buffers, state.lod);
 		node_type.range_analysis_func(ctx);
 
 #ifdef VOXEL_DEBUG_GRAPH_PROG_SENTINEL
