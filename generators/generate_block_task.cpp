@@ -60,6 +60,10 @@ void GenerateBlockTask::run(zylann::ThreadedTaskContext &ctx) {
 	if (_use_gpu) {
 		if (_stage == 0) {
 			run_gpu_task(ctx);
+			if (ctx.status == ThreadedTaskContext::STATUS_TAKEN_OUT) {
+				// The GPU task owns this task now and may already be running it again on another thread
+				return;
+			}
 		}
 		if (_stage == 1) {
 			run_gpu_conversion();
