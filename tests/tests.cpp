@@ -160,6 +160,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_transaction_recovery);
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);
+	VOXEL_TEST(test_sdf_buffer_shape_thin);
+	VOXEL_TEST(test_sdf_buffer_shape_cell_centers);
 	VOXEL_TEST(test_fnl_range);
 	VOXEL_TEST(test_voxel_buffer_set_channel_bytes);
 	VOXEL_TEST(test_voxel_buffer_get_channel_bytes);

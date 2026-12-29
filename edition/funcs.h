@@ -22,24 +22,25 @@ namespace zylann::voxel {
 // Interpolates values from a 3D grid at a given position, using trilinear interpolation.
 // If the position is outside the grid, values are clamped.
 inline float interpolate_trilinear(Span<const float> grid, const Vector3i res, const Vector3f pos) {
-	const Vector3f pfi = math::floor(pos - Vector3f(0.5f));
-	// TODO Clamp pf too somehow?
-	const Vector3f pf = pos - pfi;
-	const Vector3i max_pos = math::max(res - Vector3i(2, 2, 2), Vector3i());
-	const Vector3i pi = math::clamp(Vector3i(pfi.x, pfi.y, pfi.z), Vector3i(), max_pos);
+	const Vector3i max_pos = res - Vector3i(1, 1, 1);
 
-	const unsigned int n010 = 1;
-	const unsigned int n100 = res.y;
-	const unsigned int n001 = res.y * res.x;
+	// Samples are at the center of cells. Positions beyond the outermost samples are clamped to them.
+	const Vector3f p = math::clamp(pos - Vector3f(0.5f), Vector3f(), to_vec3f(max_pos));
 
-	const unsigned int i000 = pi.x * n100 + pi.y * n010 + pi.z * n001;
-	const unsigned int i010 = i000 + n010;
-	const unsigned int i100 = i000 + n100;
-	const unsigned int i001 = i000 + n001;
-	const unsigned int i110 = i010 + n100;
-	const unsigned int i011 = i010 + n001;
-	const unsigned int i101 = i100 + n001;
-	const unsigned int i111 = i110 + n001;
+	// `p` is never negative, so truncating is the same as flooring
+	const Vector3i p0(p.x, p.y, p.z);
+	// There can be only one sample along an axis
+	const Vector3i p1 = math::min(p0 + Vector3i(1, 1, 1), max_pos);
+	const Vector3f pf = p - to_vec3f(p0);
+
+	const unsigned int i000 = Vector3iUtil::get_zxy_index(Vector3i(p0.x, p0.y, p0.z), res);
+	const unsigned int i010 = Vector3iUtil::get_zxy_index(Vector3i(p0.x, p1.y, p0.z), res);
+	const unsigned int i100 = Vector3iUtil::get_zxy_index(Vector3i(p1.x, p0.y, p0.z), res);
+	const unsigned int i001 = Vector3iUtil::get_zxy_index(Vector3i(p0.x, p0.y, p1.z), res);
+	const unsigned int i110 = Vector3iUtil::get_zxy_index(Vector3i(p1.x, p1.y, p0.z), res);
+	const unsigned int i011 = Vector3iUtil::get_zxy_index(Vector3i(p0.x, p1.y, p1.z), res);
+	const unsigned int i101 = Vector3iUtil::get_zxy_index(Vector3i(p1.x, p0.y, p1.z), res);
+	const unsigned int i111 = Vector3iUtil::get_zxy_index(Vector3i(p1.x, p1.y, p1.z), res);
 
 	return math::interpolate_trilinear(
 			grid[i000], grid[i100], grid[i101], grid[i001], grid[i010], grid[i110], grid[i111], grid[i011], pf
