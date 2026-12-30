@@ -508,6 +508,18 @@ void VoxelInstanceLibraryMultiMeshItem::set_hide_beyond_max_lod(bool enabled) {
 	_hide_beyond_max_lod = enabled;
 }
 
+bool VoxelInstanceLibraryMultiMeshItem::get_use_near_mesh_neighborhood() const {
+	return _use_near_mesh_neighborhood;
+}
+
+void VoxelInstanceLibraryMultiMeshItem::set_use_near_mesh_neighborhood(bool enabled) {
+	if (_use_near_mesh_neighborhood == enabled) {
+		return;
+	}
+	_use_near_mesh_neighborhood = enabled;
+	notify_listeners(IInstanceLibraryItemListener::CHANGE_VISUAL);
+}
+
 void VoxelInstanceLibraryMultiMeshItem::set_removal_behavior(const RemovalBehavior rb) {
 	_removal_behavior = rb;
 }
@@ -670,6 +682,10 @@ void VoxelInstanceLibraryMultiMeshItem::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_hide_beyond_max_lod", "enabled"), &Self::set_hide_beyond_max_lod);
 	ClassDB::bind_method(D_METHOD("get_hide_beyond_max_lod"), &Self::get_hide_beyond_max_lod);
+	ClassDB::bind_method(
+			D_METHOD("set_use_near_mesh_neighborhood", "enabled"), &Self::set_use_near_mesh_neighborhood
+	);
+	ClassDB::bind_method(D_METHOD("get_use_near_mesh_neighborhood"), &Self::get_use_near_mesh_neighborhood);
 
 	ClassDB::bind_method(D_METHOD("set_render_layer", "render_layer"), &Self::set_render_layer);
 	ClassDB::bind_method(D_METHOD("get_render_layer"), &Self::get_render_layer);
@@ -829,6 +845,11 @@ void VoxelInstanceLibraryMultiMeshItem::_bind_methods() {
 
 	ADD_PROPERTY(
 			PropertyInfo(Variant::BOOL, "hide_beyond_max_lod"), "set_hide_beyond_max_lod", "get_hide_beyond_max_lod"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "use_near_mesh_neighborhood"),
+			"set_use_near_mesh_neighborhood",
+			"get_use_near_mesh_neighborhood"
 	);
 
 	ADD_GROUP("Removal", "");

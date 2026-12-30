@@ -46,6 +46,10 @@ void Thread::set_name(const char *name) {
 	::Thread::set_name(String(name));
 }
 
+bool Thread::is_main_thread() {
+	return ::Thread::is_main_thread();
+}
+
 #elif defined(ZN_GODOT_EXTENSION)
 
 struct ThreadImpl {
@@ -86,6 +90,11 @@ void Thread::wait_to_finish() {
 
 void Thread::set_name(const char *name) {
 	// TODO GDExtension is not exposing a way to set the name of the current thread.
+}
+
+bool Thread::is_main_thread() {
+	::godot::OS *os = ::godot::OS::get_singleton();
+	return os->get_thread_caller_id() == os->get_main_thread_id();
 }
 
 #endif

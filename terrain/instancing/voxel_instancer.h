@@ -11,7 +11,9 @@
 #include "../../util/godot/direct_multimesh_instance.h"
 #include "../../util/math/box3i.h"
 #include "../../util/memory/memory.h"
+#include "../../util/thread/mutex.h"
 #include "instance_library_item_listener.h"
+#include "instancer_exclusion_index.h"
 #include "up_mode.h"
 
 #ifdef TOOLS_ENABLED
@@ -36,6 +38,24 @@ class AsyncDependencyTracker;
 
 namespace voxel {
 
+namespace detail {
+
+// Returns mesh 0 for the camera column and its eight horizontal neighbors, mesh 1 otherwise.
+unsigned int select_near_mesh_lod_index(
+		const Vector3 camera_local_position, const int lod_block_size, const Vector3i block_grid_position
+);
+unsigned int select_near_mesh_lod_index_with_hide(
+		const Vector3 camera_local_position,
+		const int lod_block_size,
+		const Vector3i block_grid_position,
+		const unsigned int current_mesh_lod,
+		const float distance_squared,
+		const float hide_distance,
+		const bool hide_beyond_max_lod
+);
+
+} // namespace detail
+
 class VoxelNode;
 class VoxelInstancerRigidBody;
 class VoxelInstanceComponent;
@@ -44,6 +64,7 @@ class VoxelInstanceLibraryItem;
 class VoxelInstanceLibrarySceneItem;
 class VoxelInstanceLibraryMultiMeshItem;
 class VoxelTool;
+class VoxelInstancerExclusionVolume;
 class SaveBlockDataTask;
 class BufferedTaskScheduler;
 struct InstanceBlockData;
@@ -101,6 +122,32 @@ public:
 
 	void remove_instances_in_sphere(const Vector3 p_center, const float p_radius);
 
+	// Exclusion volumes. Instances whose origin is inside a volume are not published. Volumes are in the local space
+	// of the instancer and are copied when set. These methods must be called from the main thread.
+
+	// Adds a volume, or replaces the one using the same key. Returns `ERR_INVALID_PARAMETER` without changing anything
+	// if the volume is null, invalid, or covers too many blocks.
+	Error set_exclusion_volume(const int64_t key, Ref<VoxelInstancerExclusionVolume> volume);
+	bool remove_exclusion_volume(const int64_t key);
+	void clear_exclusion_volumes();
+	int get_exclusion_volume_count() const;
+	// Increments every time the set of volumes changes
+	int64_t get_exclusion_revision() const;
+	// Number of blocks queued for refresh, plus blocks being generated again because of a change of volumes
+	int get_pending_exclusion_refresh_count() const;
+
+	void set_exclusion_refresh_blocks_per_frame(const int count);
+	int get_exclusion_refresh_blocks_per_frame() const;
+
+	Dictionary debug_get_exclusion_stats() const;
+	void debug_reset_exclusion_stats();
+	// Read-only. Returns world-space Transform3D of every instance of the layer whose origin is inside the area.
+	// Works with any renderer, including the dummy (headless) one. Main thread only.
+	Array query_instance_transforms(const int layer_id, const AABB area_world) const;
+	// True while a block of the layer overlapping the area still awaits its instances. Says nothing about areas whose
+	// terrain is not meshed yet (see `VoxelLodTerrain::is_area_meshed`). Main thread only.
+	bool has_pending_blocks(const int layer_id, const AABB area_world) const;
+
 	enum NodeConversionFlags {
 		NODE_CONVERSION_DUPLICATE_MESHES = 1 << 0,
 		NODE_CONVERSION_DUPLICATE_MULTIMESHES = 1 << 1,
@@ -121,7 +168,11 @@ public:
 			const int32_t index_range_end
 	);
 	void on_mesh_block_exit(const Vector3i render_grid_position, const unsigned int lod_index);
+	// Handles a terrain edit at once. Main thread only.
 	void on_area_edited(Box3i p_voxel_box);
+	// Same, from any other thread: the edit is handled later on the main thread. The caller must make sure the
+	// instancer isn't detached meanwhile (terrains hold a mutex).
+	void queue_area_edit(const Box3i p_voxel_box);
 	void on_body_removed(Vector3i data_block_position, unsigned int render_block_index, unsigned int instance_index);
 	void on_scene_instance_removed(
 			Vector3i data_block_position,
@@ -179,6 +230,9 @@ private:
 
 	void process();
 	void process_task_results();
+	void process_queued_area_edits();
+	void apply_area_edit(const Box3i p_voxel_box);
+	void process_exclusion_refresh();
 	void process_mesh_lods();
 	void process_collision_distances();
 	void process_fading();
@@ -221,6 +275,26 @@ private:
 	);
 
 	struct Block;
+
+	// Removes from `transforms` (relative to the block) those inside exclusion volumes. Must be used on every list of
+	// transforms before it is published. Returns true if any were removed.
+	bool apply_exclusion_filter(
+			const uint16_t layer_id,
+			const Vector3i grid_position,
+			const unsigned int lod_index,
+			StdVector<Transform3f> &transforms
+	);
+	void enqueue_exclusion_refresh(
+			const InstancerExclusionVolume *old_volume,
+			const InstancerExclusionVolume *new_volume
+	);
+	void refilter_block(const unsigned int block_index);
+	// Returns false if the block can't be generated again, in which case it should be filtered instead
+	bool regenerate_block_async(const unsigned int block_index);
+	bool publish_block_transforms(const unsigned int block_index, Span<const Transform3f> transforms);
+	void update_exclusion_cell_size();
+	// Forgets the pre-filter transforms of blocks touched by a terrain edit
+	void drop_unfiltered_transforms_in_area(const Box3i p_voxel_box);
 
 	class IAreaOperation {
 	public:
@@ -393,6 +467,12 @@ private:
 		// generation completes, we can check if the block is still present.
 		// TODO Unused?
 		bool pending_instances = false;
+		// Identifies the latest request to produce instances for this block. Results of older requests are discarded.
+		uint32_t generation_request_id = 0;
+		// True while the result of the latest request has not been processed yet
+		bool awaiting_result = false;
+		// True when the latest request was triggered by a change of exclusion volumes
+		bool regenerate_in_flight = false;
 		// Used for distance-filtered colliders feature
 		bool distance_colliders_active = false;
 		// Position in mesh block coordinate system
@@ -404,6 +484,29 @@ private:
 		// Indices in the vector correspond to index of the instance in multimesh.
 		StdVector<VoxelInstancerRigidBody *> bodies;
 		StdVector<SceneInstance> scene_instances;
+		// MultiMesh items only: the transforms as they were before exclusion volumes removed some of them, so removing a
+		// volume restores them exactly. Only valid when `has_unfiltered` is true.
+		StdVector<Transform3f> unfiltered_transforms;
+		bool has_unfiltered = false;
+		// True when exclusion volumes removed instances from what the block shows. If they were not kept, bringing them
+		// back requires generating the block again.
+		bool lacks_excluded_instances = false;
+		// MultiMesh items only: CPU copy of the transforms currently shown, so filtering does not read the GPU buffer
+		// back. Only valid when `has_shown` is true.
+		StdVector<Transform3f> shown_transforms;
+		bool has_shown = false;
+
+		// Must be used when the terrain or the instances change for a reason other than exclusion volumes
+		inline void drop_unfiltered_transforms() {
+			unfiltered_transforms = StdVector<Transform3f>();
+			has_unfiltered = false;
+		}
+
+		// Must be used when instances of the MultiMesh are modified in place
+		inline void drop_shown_transforms() {
+			shown_transforms = StdVector<Transform3f>();
+			has_shown = false;
+		}
 	};
 
 	struct Layer {
@@ -473,11 +576,34 @@ private:
 	// float _mesh_lod_update_camera_threshold_distance = 8.f;
 	unsigned int _mesh_lod_time_sliced_block_index = 0;
 	uint32_t _mesh_lod_update_budget_microseconds = 500;
+	Vector2i _near_mesh_last_camera_column;
+	bool _near_mesh_camera_column_valid = false;
 
 	unsigned int _collision_distance_time_sliced_block_index = 0;
 	uint32_t _collision_distance_update_budget_microseconds = 500;
 
 	std::shared_ptr<InstancerTaskOutputQueue> _loading_results;
+
+	// Edits made on other threads, not handled yet, in order
+	static const unsigned int MAX_QUEUED_AREA_EDITS = 64;
+	BinaryMutex _queued_area_edits_mutex;
+	StdVector<Box3i> _queued_area_edits;
+
+	InstancerExclusionIndex _exclusion_index;
+	InstancerExclusionRefreshQueue _exclusion_refresh_queue;
+	uint32_t _next_request_id = 0;
+	int64_t _exclusion_revision = 0;
+	unsigned int _exclusion_refresh_blocks_per_frame = 16;
+
+	struct ExclusionStats {
+		uint64_t refiltered_blocks = 0;
+		uint64_t regenerated_blocks = 0;
+		uint64_t filtered_instances = 0;
+		uint64_t volume_tests = 0;
+		// Times filtering had to read the instances of a MultiMesh back from the rendering server
+		uint64_t buffer_readbacks = 0;
+	};
+	ExclusionStats _exclusion_stats;
 
 	struct FadingInBlock {
 		uint16_t layer_id = 0;

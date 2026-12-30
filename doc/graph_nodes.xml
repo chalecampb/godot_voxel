@@ -15,6 +15,19 @@
 			Returns the sum of [code]a[/code] and [code]b[/code]
 		</description>
 	</node>
+	<node name="Cached2D" category="Generate">
+		<input name="x" default_value="0"/>
+		<input name="z" default_value="0"/>
+		<output name="out"/>
+		<parameter name="function" type="Object" default_value="null"/>
+		<parameter name="tolerance" type="float" default_value="0.07"/>
+		<parameter name="max_level" type="int" default_value="4"/>
+		<parameter name="max_memory_mib" type="int" default_value="256"/>
+		<parameter name="max_cached_lod" type="int" default_value="1"/>
+		<description>
+			Evaluates a 2D [VoxelGraphFunction] with inputs [code]InputX[/code] and [code]InputZ[/code] and one output, through a cache of its values. The plane is cut into 4 m tiles aligned to the world. Each tile keeps the function on a lattice of 1, 1/2, 1/4, 1/8 or 1/16 m spacing (up to [code]max_level[/code]), as coarse as keeps the interpolated surface within [code]tolerance[/code] metres of the function, measured perpendicular to the surface. Positions between nodes are interpolated bilinearly, and tiles are stitched so the result is continuous across tile edges. Tiles are computed when first needed and kept in a least-recently-used cache limited to [code]max_memory_mib[/code] MiB. The result at a position depends only on the function and the parameters, not on cache contents or thread timing. Blocks generated at a level of detail above [code]max_cached_lod[/code] evaluate the function exactly. The function may only use [code]InputX[/code] and [code]InputZ[/code], and cannot contain another Cached2D node. In shaders, the function is inlined and evaluated exactly at every position, so shader results can differ slightly from the interpolated CPU values.
+		</description>
+	</node>
 	<node name="Clamp" category="Math">
 		<input name="x" default_value="0"/>
 		<input name="min" default_value="-1"/>
@@ -277,6 +290,74 @@
 			Returns 2D noise at coordinates `(x, y)` using one of the [Noise] subclasses provided by Godot.
 		</description>
 	</node>
+	<node name="HashValueNoise2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="y" default_value="0"/>
+		<output name="value"/>
+		<output name="dx"/>
+		<output name="dy"/>
+		<description>
+			Returns value noise at `(x, y)` on an integer lattice whose values come from an integer hash. Lattice values are bit-identical on every processor and graphics device; interpolated results are floating point and may differ slightly between devices. Also outputs the partial derivatives `dx` and `dy` of `value`. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
+		</description>
+	</node>
+	<node name="Hash2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="y" default_value="0"/>
+		<output name="value"/>
+		<description>
+			Returns the integer lattice hash at `(x, y)` without interpolation: the input is quantised to a 1/16 grid and hashed, so non-integer inputs hash to the cell they fall in. Lattice values are bit-identical on every processor and graphics device. Values lie in the range [0, 1). Valid input domain is |x| and |y| below 2^27; the hash is defined only there.
+		</description>
+	</node>
+	<node name="SlopeCellNoise2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="z" default_value="0"/>
+		<input name="slope_x" default_value="0"/>
+		<input name="slope_z" default_value="0"/>
+		<input name="strength" default_value="1"/>
+		<output name="out"/>
+		<parameter name="octaves" type="int" default_value="4"/>
+		<parameter name="frequency" type="float" default_value="1"/>
+		<parameter name="gain" type="float" default_value="0.5"/>
+		<parameter name="lacunarity" type="float" default_value="2"/>
+		<parameter name="offset_x" type="float" default_value="0"/>
+		<parameter name="offset_z" type="float" default_value="0"/>
+		<parameter name="amplitude" type="float" default_value="1"/>
+		<parameter name="direction_exponent" type="float" default_value="0"/>
+		<parameter name="direction_floor" type="float" default_value="0.04"/>
+		<parameter name="slope_feedback" type="float" default_value="0"/>
+		<parameter name="jitter" type="float" default_value="0.8"/>
+		<parameter name="salt_x" type="float" default_value="17.2"/>
+		<parameter name="salt_y" type="float" default_value="9.1"/>
+		<description>
+			Cell noise whose cell phases follow a slope. Each octave is a weighted mean of cosines over the 3x3 jittered cells around `(x, z)`, with phase direction given by `(slope_x, slope_z)`. The slope is scaled by `strength`-independent direction terms and, when `slope_feedback` is non-zero, updated by each octave's gradient. Output is `out` in the range [-A, A], where A is `amplitude` times the largest magnitude of `strength` times the sum of `gain` powers over `octaves`. Octaves must be between 1 and 8, `frequency` and `lacunarity` must be positive, `jitter` must be between 0 and 1, and `direction_floor` must be positive.
+		</description>
+	</node>
+	<node name="HashCellular2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="y" default_value="0"/>
+		<output name="f1"/>
+		<output name="f2"/>
+		<parameter name="jitter" type="float" default_value="0.7"/>
+		<parameter name="margin" type="float" default_value="0.15"/>
+		<parameter name="salt_x" type="float" default_value="19.2"/>
+		<parameter name="salt_y" type="float" default_value="7.3"/>
+		<description>
+			Returns the squared distances from `(x, y)` to the nearest jittered point (`f1`) and to the second nearest (`f2`). Each unit cell holds one point at `(i + margin + jitter * hash, j + margin + jitter * hash)`, and the 3x3 cells around the input are searched. `margin` and `jitter` must be non-negative and their sum must not exceed 1.
+		</description>
+	</node>
+	<node name="PlaneEnvelope2D" category="Noise">
+		<input name="x" default_value="0"/>
+		<input name="z" default_value="0"/>
+		<output name="height"/>
+		<output name="dx"/>
+		<output name="dz"/>
+		<parameter name="planes_per_peak" type="int" default_value="6"/>
+		<parameter name="peaks" type="PackedFloat32Array" default_value=""/>
+		<parameter name="floor" type="float" default_value="0"/>
+		<description>
+			Height is the maximum over peaks of each peak's lower envelope, meaning the minimum over that peak's planes, floored at `floor`. Also outputs the gradient `(dx, dz)` of the plane that attains it. `peaks` is a flat list: for each peak, `cx`, `cz`, then `h0`, `kx`, `kz` for each of `planes_per_peak` planes. Its length must be a multiple of `2 + 3 * planes_per_peak`, there can be at most 256 peaks, and every value and `floor` must be finite.
+		</description>
+	</node>
 	<node name="Noise3D" category="Noise">
 		<input name="x" default_value="0"/>
 		<input name="y" default_value="0"/>
@@ -448,6 +529,14 @@
 		<description>
 			If [code]t[/code] is lower than [code]threshold[/code], returns [code]a[/code]. Otherwise, returns [code]b[/code]. 
 		</description>
+	</node>
+	<node name="ScriptGraphNode" category="Functions">
+		<description>
+			Runs a custom [VoxelGraphScriptNode] resource backed by a script contract. Inputs, outputs, and parameters are defined by the assigned script.
+		</description>
+	</node>
+	<node name="ScriptGraphTexture2D" category="Generate">
+		<description>Runs a VoxelGraphScriptNode as a bounded procedural 2D field. Requires float inputs x and z and get_output_bounds() returning finite Vector2 bounds for every output.</description>
 	</node>
 	<node name="Sin" category="Math">
 		<input name="x" default_value="0"/>

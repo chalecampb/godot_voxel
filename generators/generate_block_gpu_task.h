@@ -10,6 +10,9 @@
 #include "../util/memory/memory.h"
 #include "../util/tasks/threaded_task.h"
 
+#include <atomic>
+#include <memory>
+
 #ifdef VOXEL_ENABLE_MODIFIERS
 #include "../modifiers/voxel_modifier.h"
 #endif
@@ -58,6 +61,9 @@ public:
 
 	void prepare(GPUTaskContext &ctx) override;
 	void collect(GPUTaskContext &ctx) override;
+	bool is_cancelled() const override {
+		return cancel_flag != nullptr && cancel_flag->load();
+	}
 
 	// TODO Not sure if it's worth dealing with sub-boxes. That's only in case of partially-edited meshing blocks...
 	// this case doesn't sound common enough.
@@ -69,6 +75,8 @@ public:
 	uint8_t lod_index = 0;
 	// Task for which the voxel data is for.
 	IGeneratingVoxelsThreadedTask *consumer_task = nullptr;
+	// Optional. Once it reads true, the GPU runner drops this task unrun (and with it the consumer task).
+	std::shared_ptr<std::atomic<bool>> cancel_flag;
 
 	// Base generator
 	std::shared_ptr<ComputeShader> generator_shader;

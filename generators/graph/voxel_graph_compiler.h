@@ -26,8 +26,91 @@ struct GraphRemappingInfo {
 	StdVector<ExpandedNodeRemap> expanded_to_user_node_ids;
 };
 
+// Expanded `function` must have exactly these inputs, in this order, and one output.
+inline bool has_cached_2d_signature(const VoxelGraphFunction &func) {
+	Span<const VoxelGraphFunction::Port> input_defs = func.get_input_definitions();
+	Span<const VoxelGraphFunction::Port> output_defs = func.get_output_definitions();
+	return input_defs.size() == 2 && input_defs[0].type == VoxelGraphFunction::NODE_INPUT_X &&
+			input_defs[1].type == VoxelGraphFunction::NODE_INPUT_Z && output_defs.size() == 1;
+}
+
+// Node port feeding a SampledRange2D function input of this type: x, z or y. -1 if the type is not allowed.
+inline int get_sampled_range_2d_port(VoxelGraphFunction::NodeTypeID input_type) {
+	switch (input_type) {
+		case VoxelGraphFunction::NODE_INPUT_X:
+			return 0;
+		case VoxelGraphFunction::NODE_INPUT_Z:
+			return 1;
+		case VoxelGraphFunction::NODE_INPUT_Y:
+			return 2;
+		default:
+			return -1;
+	}
+}
+
+// Returns a description of what is wrong with a SampledRange2D node's parameters, or null.
+inline const char *validate_sampled_range_2d(
+		const Ref<VoxelGraphFunction> &func,
+		float sample_spacing,
+		float margin,
+		float max_box_size
+) {
+	if (func.is_null()) {
+		return "function is null";
+	}
+	if (!(sample_spacing >= 0.25f && sample_spacing <= 1024.f)) {
+		return "sample_spacing must be between 0.25 and 1024";
+	}
+	if (!(margin >= 0.f && margin <= 1e6f)) {
+		return "margin must be zero or positive";
+	}
+	if (!(max_box_size >= 0.f && max_box_size <= sample_spacing * 512.f)) {
+		return "max_box_size must be between 0 and 512 times sample_spacing";
+	}
+	const Span<const VoxelGraphFunction::Port> inputs = func->get_input_definitions();
+	unsigned int port_mask = 0;
+	for (unsigned int i = 0; i < inputs.size(); ++i) {
+		const int port = get_sampled_range_2d_port(inputs[i].type);
+		if (port < 0 || (port_mask & (1 << port)) != 0) {
+			port_mask = 0;
+			break;
+		}
+		port_mask |= 1 << port;
+	}
+	if ((port_mask != 0b011 && port_mask != 0b111) || func->get_output_definitions().size() != 1) {
+		return "the function must have inputs InputX, InputZ, optionally InputY, and exactly one output";
+	}
+	return nullptr;
+}
+
+// The pieces of the equivalence merge pass of `expand_graph`, declared here for tests.
+struct NodePair {
+	uint32_t node1_id; // On node1's branch
+	uint32_t node2_id; // On node2's branch
+
+	inline bool operator==(const NodePair &other) const {
+		return node1_id == other.node1_id && node2_id == other.node2_id;
+	}
+
+	inline bool operator!=(const NodePair &other) const {
+		return node1_id != other.node1_id || node2_id != other.node2_id;
+	}
+};
+
+bool is_node_equivalent(
+		const ProgramGraph &graph,
+		const ProgramGraph::Node &node1,
+		const ProgramGraph::Node &node2,
+		StdVector<NodePair> &equivalences
+);
+// Removes node 2 and moves its output connections to node 1. The two nodes must have the same type.
+void merge_node(ProgramGraph &graph, uint32_t node1_id, uint32_t node2_id, GraphRemappingInfo *remap_info);
+void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info);
+
 // Pre-processes the graph and applies some optimizations before doing the main compilation pass.
 // This can involve some nodes getting removed or replaced with new ones.
+// If `expand_cached_2d` is true, Cached2D and SampledRange2D nodes are inlined as exact copies of their function
+// (used for shaders).
 CompilationResult expand_graph(
 		const ProgramGraph &graph,
 		ProgramGraph &expanded_graph,
@@ -35,7 +118,15 @@ CompilationResult expand_graph(
 		StdVector<uint32_t> *input_node_ids,
 		const NodeTypeDB &type_db,
 		GraphRemappingInfo *remap_info,
-		const bool debug
+		const bool debug,
+		const bool expand_cached_2d = false
+);
+
+// Checks the expanded graph of a SampledRange2D function. Returns a description of what is wrong, or null.
+const char *validate_sampled_range_2d_contents(
+		const VoxelGraphFunction &func,
+		const ProgramGraph &expanded,
+		const NodeTypeDB &type_db
 );
 
 // Functions usable by node implementations during the compilation stage

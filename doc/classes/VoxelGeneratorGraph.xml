@@ -97,6 +97,16 @@
 				Gets the graph used for generation.
 			</description>
 		</method>
+		<method name="debug_sample_gpu" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="positions" type="PackedVector3Array" />
+			<description>
+				Evaluates the SDF of the main function on the GPU, running the generator's own compute shader once per position, including its curve textures and parameters. Intended for debugging and tests. Returns an array with one SDF value per position, in the same order.
+				Must be called on the render thread (the main thread when rendering is not threaded). Elsewhere it logs an error and returns an empty array.
+				Returns an empty array and logs an error if there is no [RenderingDevice] (the active renderer does not support compute shaders), if the build has no GPU support, or if the positions need more work groups than the device allows in one dispatch.
+				Positions that the device does not run come back as NaN.
+			</description>
+		</method>
 		<method name="raycast_sdf_approx" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="ray_origin" type="Vector3" />

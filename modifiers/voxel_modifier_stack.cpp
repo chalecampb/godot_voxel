@@ -218,7 +218,10 @@ void VoxelModifierStack::apply(VoxelBuffer &voxels, AABB aabb) const {
 			}
 
 			// Get modifier bounds in voxels
-			Box3i modifier_box(math::floor(modifier_aabb.position * w_to_v), math::ceil(modifier_aabb.size * w_to_v));
+			Box3i modifier_box = Box3i::from_min_max(
+					math::floor(modifier_aabb.position * w_to_v),
+					math::ceil((modifier_aabb.position + modifier_aabb.size) * w_to_v)
+			);
 			modifier_box.clip(Box3i(origin_voxels, voxels.get_size()));
 			const Vector3i local_origin_in_voxels = modifier_box.position - origin_voxels;
 
@@ -264,6 +267,18 @@ void VoxelModifierStack::apply(VoxelBuffer &voxels, AABB aabb) const {
 		scale_and_store_sdf_if_modified(voxels, to_span(tls_block_sdf), to_span(tls_block_sdf_initial));
 		voxels.compress_uniform_channels();
 	}
+}
+
+bool VoxelModifierStack::has_modifier_in_area(const AABB aabb_voxels) const {
+	RWLockRead lock(_stack_lock);
+
+	for (const VoxelModifier *modifier : _stack) {
+		ZN_ASSERT(modifier != nullptr);
+		if (modifier->get_aabb().intersects(aabb_voxels)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void VoxelModifierStack::apply(float &sdf, Vector3f position) const {

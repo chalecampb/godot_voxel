@@ -17,17 +17,24 @@
 #include "../../util/godot/core/aabb.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/basis.h"
+#include "../../util/godot/core/callable_mp.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/string/format.h"
+#include "../../util/thread/thread.h"
 #include "../fixed_lod/voxel_terrain.h"
 #include "../variable_lod/voxel_lod_terrain.h"
+#include "generate_instances_block_task.h"
+#include "instancer_conversion.h"
 #include "instancer_quick_reloading_cache.h"
 #include "load_instance_block_task.h"
+#include "instance_transform_query.h"
+#include "multimesh_instance_decode.h"
 #include "voxel_instance_component.h"
 #include "voxel_instance_generator.h"
 #include "voxel_instance_library_multimesh_item.h"
 #include "voxel_instance_library_scene_item.h"
+#include "voxel_instancer_exclusion_volume.h"
 #include "voxel_instancer_rigidbody.h"
 
 #ifdef TOOLS_ENABLED
@@ -39,8 +46,44 @@
 #include "../../util/godot/classes/multimesh_instance_3d.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace zylann::voxel {
+
+unsigned int detail::select_near_mesh_lod_index(
+		const Vector3 camera_local_position, const int lod_block_size, const Vector3i block_grid_position
+) {
+	if (lod_block_size <= 0) {
+		return 1;
+	}
+	const int camera_column_x = static_cast<int>(std::floor(camera_local_position.x / lod_block_size));
+	const int camera_column_z = static_cast<int>(std::floor(camera_local_position.z / lod_block_size));
+	const int64_t dx = static_cast<int64_t>(camera_column_x) - block_grid_position.x;
+	const int64_t dz = static_cast<int64_t>(camera_column_z) - block_grid_position.z;
+	return (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1) ? 0 : 1;
+}
+
+unsigned int detail::select_near_mesh_lod_index_with_hide(
+		const Vector3 camera_local_position,
+		const int lod_block_size,
+		const Vector3i block_grid_position,
+		const unsigned int current_mesh_lod,
+		const float distance_squared,
+		const float hide_distance,
+		const bool hide_beyond_max_lod
+) {
+	if (hide_beyond_max_lod) {
+		const float hide_distance_squared = math::squared(hide_distance);
+		if (current_mesh_lod >= 2) {
+			if (distance_squared >= hide_distance_squared) {
+				return 2;
+			}
+		} else if (distance_squared > math::squared(hide_distance * 1.05f)) {
+			return 2;
+		}
+	}
+	return select_near_mesh_lod_index(camera_local_position, lod_block_size, block_grid_position);
+}
 
 namespace {
 StdVector<Transform3f> &get_tls_transform_cache() {
@@ -67,6 +110,7 @@ VoxelInstancer::~VoxelInstancer() {
 
 void VoxelInstancer::clear_blocks() {
 	ZN_PROFILE_SCOPE();
+	_near_mesh_camera_column_valid = false;
 	// Destroy blocks, keep configured layers
 	for (auto it = _blocks.begin(); it != _blocks.end(); ++it) {
 		Block &block = **it;
@@ -83,6 +127,7 @@ void VoxelInstancer::clear_blocks() {
 		}
 	}
 	_blocks.clear();
+	_exclusion_refresh_queue.clear();
 	for (auto it = _layers.begin(); it != _layers.end(); ++it) {
 		Layer &layer = it->second;
 		layer.blocks.clear();
@@ -133,11 +178,13 @@ void VoxelInstancer::_notification(int p_what) {
 			break;
 
 		case NOTIFICATION_PARENTED: {
+			_near_mesh_camera_column_valid = false;
 			VoxelLodTerrain *vlt = Object::cast_to<VoxelLodTerrain>(get_parent());
 			if (vlt != nullptr) {
 				_parent = vlt;
 				_parent_data_block_size_po2 = vlt->get_data_block_size_pow2();
 				_parent_mesh_block_size_po2 = vlt->get_mesh_block_size_pow2();
+				update_exclusion_cell_size();
 				update_mesh_lod_distances_from_parent();
 				vlt->set_instancer(this);
 			} else {
@@ -146,6 +193,7 @@ void VoxelInstancer::_notification(int p_what) {
 					_parent = vt;
 					_parent_data_block_size_po2 = vt->get_data_block_size_pow2();
 					_parent_mesh_block_size_po2 = vt->get_mesh_block_size_pow2();
+					update_exclusion_cell_size();
 					update_mesh_lod_distances_from_parent();
 					vt->set_instancer(this);
 				}
@@ -166,6 +214,11 @@ void VoxelInstancer::_notification(int p_what) {
 					}
 				}
 				_parent = nullptr;
+			}
+			{
+				// Edits of the terrain we left
+				MutexLock mlock(_queued_area_edits_mutex);
+				_queued_area_edits.clear();
 			}
 			break;
 
@@ -215,6 +268,9 @@ void VoxelInstancer::process() {
 	ZN_PROFILE_SCOPE();
 
 	process_task_results();
+	// After results, so instances which just arrived are checked against the edits too
+	process_queued_area_edits();
+	process_exclusion_refresh();
 
 	if (_parent != nullptr) {
 		if (_library.is_valid()) {
@@ -290,6 +346,20 @@ void VoxelInstancer::process_task_results() {
 			continue;
 		}
 
+		{
+			Block &result_block = *_blocks[block_it->second];
+			if (!should_publish_instancer_result(result_block.generation_request_id, output.request_id)) {
+				// The block was asked to generate again since, only the latest request must be published
+				ZN_PRINT_VERBOSE("Processing async instance generator results, but they were superseded.");
+				continue;
+			}
+			if (result_block.regenerate_in_flight) {
+				++_exclusion_stats.regenerated_blocks;
+			}
+			result_block.awaiting_result = false;
+			result_block.regenerate_in_flight = false;
+		}
+
 		if (output.edited_mask != 0) {
 			Lod &lod = _lods[layer.lod_index];
 			const Vector3i minp = output.render_block_position * render_to_data_factor;
@@ -311,6 +381,27 @@ void VoxelInstancer::process_task_results() {
 		const int mesh_block_size = mesh_block_size_base << layer.lod_index;
 		const Transform3D block_local_transform = Transform3D(Basis(), output.render_block_position * mesh_block_size);
 		const Transform3D block_global_transform = parent_transform * block_local_transform;
+
+		{
+			Block &result_block = *_blocks[block_it->second];
+			result_block.drop_unfiltered_transforms();
+
+			const bool can_keep = _exclusion_index.get_volume_count() > 0 &&
+					Object::cast_to<const VoxelInstanceLibraryMultiMeshItem>(item) != nullptr;
+			StdVector<Transform3f> unfiltered;
+			if (can_keep) {
+				unfiltered = output.transforms;
+			}
+
+			result_block.lacks_excluded_instances = apply_exclusion_filter(
+					output.layer_id, output.render_block_position, layer.lod_index, output.transforms
+			);
+
+			if (can_keep && result_block.lacks_excluded_instances) {
+				result_block.unfiltered_transforms = std::move(unfiltered);
+				result_block.has_unfiltered = true;
+			}
+		}
 
 		update_block_from_transforms(
 				block_it->second,
@@ -504,15 +595,81 @@ void VoxelInstancer::process_mesh_lods() {
 	const Transform3D gtrans = get_global_transform();
 	const Vector3 cam_pos_global = get_global_camera_position(*this);
 	const Vector3 cam_pos_local = gtrans.affine_inverse().xform(cam_pos_global);
+	const bool instancer_is_visible = is_visible_in_tree();
 
 	ERR_FAIL_COND(_parent == nullptr);
 	const unsigned int block_size = 1 << _parent_mesh_block_size_po2;
 
 	const float hysteresis = 1.05;
 
-	const uint64_t time_up_time = Time::get_singleton()->get_ticks_usec() + _mesh_lod_update_budget_microseconds;
+	bool has_near_mesh_item = false;
+	for (const auto &layer_pair : _layers) {
+		const VoxelInstanceLibraryItem *item_base = _library->get_item_const(layer_pair.first);
+		const VoxelInstanceLibraryMultiMeshItem *item = Object::cast_to<VoxelInstanceLibraryMultiMeshItem>(item_base);
+		if (
+				item != nullptr && item->get_use_near_mesh_neighborhood() &&
+				item->get_multimesh_settings().mesh_lod_count == 2
+		) {
+			has_near_mesh_item = true;
+			break;
+		}
+	}
 
-	const bool instancer_is_visible = is_visible_in_tree();
+	if (has_near_mesh_item) {
+		const Vector2i camera_column(
+				static_cast<int>(std::floor(cam_pos_local.x / static_cast<float>(block_size))),
+				static_cast<int>(std::floor(cam_pos_local.z / static_cast<float>(block_size)))
+		);
+		if (!_near_mesh_camera_column_valid || camera_column != _near_mesh_last_camera_column) {
+			_near_mesh_camera_column_valid = true;
+			_near_mesh_last_camera_column = camera_column;
+
+			// Camera-column transitions are rare. Update opted-in render blocks synchronously so the
+			// entire 3x3 neighborhood changes together, independent of the ordinary time budget.
+			for (UniquePtr<Block> &block_ptr : _blocks) {
+				Block &block = *block_ptr;
+				if (!block.multimesh_instance.is_valid()) {
+					continue;
+				}
+				const VoxelInstanceLibraryItem *item_base = _library->get_item_const(block.layer_id);
+				const VoxelInstanceLibraryMultiMeshItem *item =
+						Object::cast_to<VoxelInstanceLibraryMultiMeshItem>(item_base);
+				if (
+						item == nullptr || !item->get_use_near_mesh_neighborhood() ||
+						item->get_multimesh_settings().mesh_lod_count != 2
+				) {
+					continue;
+				}
+
+				const VoxelInstanceLibraryMultiMeshItem::Settings &settings = item->get_multimesh_settings();
+				const bool hide_beyond_max_lod = item->get_hide_beyond_max_lod();
+				const Span<const float> distance_ratios = item->get_mesh_lod_distance_ratios();
+				const float max_distance = _mesh_lod_distances[block.lod_index];
+				const int lod_block_size = block_size << block.lod_index;
+				const int half_size = lod_block_size >> 1;
+				const Vector3 block_center_local(block.grid_position * lod_block_size + Vector3i(half_size, half_size, half_size));
+				const float distance_squared = cam_pos_local.distance_squared_to(block_center_local);
+				const float hide_distance = distance_ratios[1] * max_distance;
+				const unsigned int current_mesh_lod = detail::select_near_mesh_lod_index_with_hide(
+						cam_pos_local,
+						lod_block_size,
+						block.grid_position,
+						block.current_mesh_lod,
+						distance_squared,
+						hide_distance,
+						hide_beyond_max_lod
+				);
+				if (block.current_mesh_lod != current_mesh_lod) {
+					block.current_mesh_lod = current_mesh_lod;
+					update_mesh_from_mesh_lod(block, settings, hide_beyond_max_lod, instancer_is_visible);
+				}
+			}
+		}
+	} else {
+		_near_mesh_camera_column_valid = false;
+	}
+
+	const uint64_t time_up_time = Time::get_singleton()->get_ticks_usec() + _mesh_lod_update_budget_microseconds;
 
 	// const unsigned int initial_mesh_lod_time_sliced_block_index = _mesh_lod_time_sliced_block_index;
 
@@ -574,23 +731,36 @@ void VoxelInstancer::process_mesh_lods() {
 			// Compute current mesh LOD index (note, block.current_mesh_lod can totally be out of range due to eventual
 			// config changes, or even as a way to force an update. This will bring it back in range)
 			unsigned int current_mesh_lod = block.current_mesh_lod;
-			while (current_mesh_lod + 1 < extended_mesh_lod_count &&
-				   distance_squared > math::squared(
+			if (item->get_use_near_mesh_neighborhood() && settings.mesh_lod_count == 2) {
+				const float hide_distance = distance_ratios[1] * max_distance;
+				current_mesh_lod = detail::select_near_mesh_lod_index_with_hide(
+						cam_pos_local,
+						lod_block_size,
+						block.grid_position,
+						current_mesh_lod,
+						distance_squared,
+						hide_distance,
+						hide_beyond_max_lod
+				);
+			} else {
+				while (current_mesh_lod + 1 < extended_mesh_lod_count &&
+					   distance_squared > math::squared(
 											  distance_ratios[current_mesh_lod] *
 											  max_distance
 											  // Exit distance is slightly higher so it has less chance to oscillate
 											  // often when near the threshold
 											  * hysteresis
-									  )) {
-				// Decrease detail
-				++current_mesh_lod;
-			}
-			while (current_mesh_lod > 0 &&
-				   (distance_squared < math::squared(distance_ratios[current_mesh_lod - 1] * max_distance)
-					// Allow mesh LOD index to go down if count is set lower
-					|| current_mesh_lod >= extended_mesh_lod_count)) {
-				// Increase detail
-				--current_mesh_lod;
+								  )) {
+					// Decrease detail
+					++current_mesh_lod;
+				}
+				while (current_mesh_lod > 0 &&
+					   (distance_squared < math::squared(distance_ratios[current_mesh_lod - 1] * max_distance)
+						// Allow mesh LOD index to go down if count is set lower
+						|| current_mesh_lod >= extended_mesh_lod_count)) {
+					// Increase detail
+					--current_mesh_lod;
+				}
 			}
 
 			// Apply if it changed
@@ -1059,6 +1229,17 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 			// We may setup a local transform list as well since it's expensive to get it from VisualServer
 		}
 
+		if (block.regenerate_in_flight) {
+			// This publication supersedes the generation requested by a change of exclusion volumes
+			block.generation_request_id = ++_next_request_id;
+			block.awaiting_result = false;
+			block.regenerate_in_flight = false;
+		}
+
+		block.drop_unfiltered_transforms();
+		block.lacks_excluded_instances =
+				apply_exclusion_filter(layer_id, block.grid_position, block.lod_index, transform_cache);
+
 		const Transform3D block_local_transform(Basis(), Vector3(block.grid_position * lod_block_size));
 		const Transform3D block_transform = parent_transform * block_local_transform;
 
@@ -1133,6 +1314,7 @@ void VoxelInstancer::update_layer_scenes(int layer_id) {
 
 void VoxelInstancer::on_library_item_changed(int item_id, IInstanceLibraryItemListener::ChangeType change) {
 	ERR_FAIL_COND(_library.is_null());
+	_near_mesh_camera_column_valid = false;
 
 	// TODO It's unclear yet if some code paths do the right thing in case instances got edited
 
@@ -1341,6 +1523,9 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 
 	ZN_PROFILE_SCOPE();
 
+	// Before the block is saved and removed
+	process_queued_area_edits();
+
 	Lod &lod = _lods[lod_index];
 
 	BufferedTaskScheduler &scheduler = BufferedTaskScheduler::get_for_current_thread();
@@ -1405,6 +1590,8 @@ void VoxelInstancer::save_all_modified_blocks(
 				   String(VoxelStream::get_class_static()))
 	);
 
+	process_queued_area_edits();
+
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		for (auto it = lod.modified_blocks.begin(); it != lod.modified_blocks.end(); ++it) {
@@ -1438,6 +1625,8 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 
 		Result execute(Block &block) override {
 			ZN_PROFILE_SCOPE();
+
+			block.drop_unfiltered_transforms();
 
 			const unsigned int base_block_size = 1 << _instancer._parent_mesh_block_size_po2;
 			const Vector3 block_origin = Vector3i(block.grid_position * (base_block_size << block.lod_index));
@@ -1618,8 +1807,12 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 	ZN_PROFILE_SCOPE();
 
 	const VoxelInstanceLibraryMultiMeshItem::Settings &settings = item.get_multimesh_settings();
+	const bool use_near_mesh_neighborhood = item.get_use_near_mesh_neighborhood() && settings.mesh_lod_count == 2;
+	const bool is_new_render_block = !block.multimesh_instance.is_valid();
 
 	if (transforms.size() == 0) {
+		block.drop_shown_transforms();
+
 		if (block.multimesh_instance.is_valid()) {
 			block.multimesh_instance.set_multimesh(Ref<MultiMesh>());
 			block.multimesh_instance.destroy();
@@ -1643,7 +1836,30 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 		// `multimesh_set_buffer` BY DOWNLOADING BACK THE BUFFER FROM THE GRAPHICS CARD which can incur a very harsh
 		// performance penalty
 		// TODO If we could use custom AABBs, we would not need this reordering
-		if (settings.mesh_lod_count > 0) {
+		if (use_near_mesh_neighborhood) {
+			const int lod_block_size = 1 << (_parent_mesh_block_size_po2 + block.lod_index);
+			const int half_size = lod_block_size >> 1;
+			const Vector3 camera_global = get_global_camera_position(*this);
+			const Vector3 camera_local = get_global_transform().affine_inverse().xform(camera_global);
+			const Vector3 block_center_local(
+					block.grid_position * lod_block_size + Vector3i(half_size, half_size, half_size)
+			);
+			const float distance_squared = camera_local.distance_squared_to(block_center_local);
+			const Span<const float> distance_ratios = item.get_mesh_lod_distance_ratios();
+			const float hide_distance = distance_ratios[1] * _mesh_lod_distances[block.lod_index];
+			const bool hide_beyond_max_lod = item.get_hide_beyond_max_lod();
+			const unsigned int current_mesh_lod =
+					is_new_render_block && hide_beyond_max_lod ? settings.mesh_lod_count : block.current_mesh_lod;
+			block.current_mesh_lod = detail::select_near_mesh_lod_index_with_hide(
+					camera_local,
+					lod_block_size,
+					block.grid_position,
+					current_mesh_lod,
+					distance_squared,
+					hide_distance,
+					hide_beyond_max_lod
+			);
+		} else if (settings.mesh_lod_count > 0) {
 			if (block.current_mesh_lod < settings.mesh_lod_count) {
 				multimesh->set_mesh(settings.mesh_lods[block.current_mesh_lod]);
 			}
@@ -1652,6 +1868,12 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 		// TODO Waiting for Godot to expose the method on the resource object
 		// multimesh->set_as_bulk_array(bulk_array);
 		RenderingServer::get_singleton()->multimesh_set_buffer(multimesh->get_rid(), bulk_array);
+
+		block.shown_transforms.resize(transforms.size());
+		for (unsigned int i = 0; i < transforms.size(); ++i) {
+			block.shown_transforms[i] = transforms[i];
+		}
+		block.has_shown = true;
 
 		if (!block.multimesh_instance.is_valid()) {
 			block.multimesh_instance.create();
@@ -1669,7 +1891,13 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 		block.multimesh_instance.set_cast_shadows_setting(settings.shadow_casting_setting);
 		block.multimesh_instance.set_gi_mode(settings.gi_mode);
 
-		if (settings.mesh_lod_count > 1 || (settings.mesh_lod_count == 1 && item.get_hide_beyond_max_lod())) {
+		if (use_near_mesh_neighborhood) {
+			update_mesh_from_mesh_lod(
+					block, settings, item.get_hide_beyond_max_lod(), is_inside_tree() && is_visible_in_tree()
+			);
+		} else if (
+				settings.mesh_lod_count > 1 || (settings.mesh_lod_count == 1 && item.get_hide_beyond_max_lod())
+		) {
 			// Hide for now, let the LOD system show/hide and assign the right mesh when it runs. We do this because
 			// the LOD system doesn't necessarily update every blocks every frame, which would flicker at their full
 			// LOD when spawning
@@ -1832,18 +2060,28 @@ void VoxelInstancer::create_render_blocks(
 
 	Lod &lod = _lods[lod_index];
 
+	const uint32_t request_id = ++_next_request_id;
+
 	// Create empty blocks in pending state
 	for (auto layer_it = lod.layers.begin(); layer_it != lod.layers.end(); ++layer_it) {
 		const int layer_id = *layer_it;
 
 		Layer &layer = get_layer(layer_id);
 
-		if (layer.blocks.find(render_grid_position) != layer.blocks.end()) {
+		unsigned int block_index;
+		auto existing_block_it = layer.blocks.find(render_grid_position);
+		if (existing_block_it != layer.blocks.end()) {
 			// The block was already made?
-			continue;
+			block_index = existing_block_it->second;
+		} else {
+			block_index = create_block(layer, layer_id, render_grid_position, true);
 		}
 
-		create_block(layer, layer_id, render_grid_position, true);
+		// Only the result of this request will be published
+		Block &block = *_blocks[block_index];
+		block.generation_request_id = request_id;
+		block.awaiting_result = true;
+		block.regenerate_in_flight = false;
 	}
 
 	LoadInstanceChunkTask *task = ZN_NEW(LoadInstanceChunkTask(
@@ -1861,6 +2099,10 @@ void VoxelInstancer::create_render_blocks(
 			data_block_size,
 			_up_mode
 	));
+
+	task->request_id = request_id;
+	// Every block created above waits for a result
+	task->layer_ids = lod.layers;
 
 	VoxelEngine::get_singleton().push_async_io_task(task);
 }
@@ -2308,6 +2550,8 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 		Span<const uint32_t> ascending_indices,
 		const MMRemovalAction removal_action
 ) {
+	block.drop_shown_transforms();
+
 	ZN_PROFILE_SCOPE();
 
 	Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
@@ -2435,7 +2679,57 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 }
 
 void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
+	// Edits from other threads which came first
+	process_queued_area_edits();
+	apply_area_edit(p_voxel_box);
+}
+
+void VoxelInstancer::queue_area_edit(const Box3i p_voxel_box) {
+	bool too_many;
+	{
+		MutexLock mlock(_queued_area_edits_mutex);
+		_queued_area_edits.push_back(p_voxel_box);
+		too_many = _queued_area_edits.size() == MAX_QUEUED_AREA_EDITS;
+	}
+	if (too_many) {
+		// Processing can be off (process mode, paused tree). Deferred calls still run, so the list doesn't keep
+		// growing.
+		callable_mp(this, &VoxelInstancer::process_queued_area_edits).call_deferred();
+	}
+}
+
+void VoxelInstancer::process_queued_area_edits() {
+	StdVector<Box3i> boxes;
+	{
+		MutexLock mlock(_queued_area_edits_mutex);
+		boxes.swap(_queued_area_edits);
+	}
+	if (_parent == nullptr) {
+		return;
+	}
+	for (const Box3i &box : boxes) {
+		apply_area_edit(box);
+	}
+}
+
+void VoxelInstancer::apply_area_edit(const Box3i p_voxel_box) {
+	drop_unfiltered_transforms_in_area(p_voxel_box);
 	remove_floating_instances(p_voxel_box);
+}
+
+void VoxelInstancer::drop_unfiltered_transforms_in_area(const Box3i p_voxel_box) {
+	ZN_PROFILE_SCOPE();
+	const int base_block_size = 1 << _parent_mesh_block_size_po2;
+	for (UniquePtr<Block> &block : _blocks) {
+		if (!block->has_unfiltered) {
+			continue;
+		}
+		const int block_size = base_block_size << block->lod_index;
+		const Box3i block_box(block->grid_position * block_size, Vector3iUtil::create(block_size));
+		if (block_box.intersects(p_voxel_box)) {
+			block->drop_unfiltered_transforms();
+		}
+	}
 }
 
 #ifdef VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
@@ -2562,6 +2856,8 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		const bool bidirectional,
 		const MMRemovalAction removal_action
 ) {
+	block.drop_shown_transforms();
+
 	if (!block.multimesh_instance.is_valid()) {
 		// Empty block
 		return;
@@ -2891,6 +3187,9 @@ void VoxelInstancer::on_body_removed(
 		return;
 	}
 
+	block.drop_unfiltered_transforms();
+	block.drop_shown_transforms();
+
 	if (block.multimesh_instance.is_valid()) {
 		// Remove the multimesh instance
 
@@ -2987,6 +3286,8 @@ void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned i
 
 void VoxelInstancer::set_mesh_block_size_po2(unsigned int p_mesh_block_size_po2) {
 	_parent_mesh_block_size_po2 = p_mesh_block_size_po2;
+	update_exclusion_cell_size();
+	_near_mesh_camera_column_valid = false;
 }
 
 void VoxelInstancer::set_data_block_size_po2(unsigned int p_data_block_size_po2) {
@@ -3003,6 +3304,91 @@ int VoxelInstancer::get_library_item_id_from_render_block_index(unsigned int ren
 
 int VoxelInstancer::debug_get_block_count() const {
 	return _blocks.size();
+}
+
+bool VoxelInstancer::has_pending_blocks(const int layer_id, const AABB area_world) const {
+	const auto layer_it = _layers.find(layer_id);
+	// Reporting "pending" on error, so an unknown layer is never mistaken for a finished empty area
+	ERR_FAIL_COND_V_MSG(layer_it == _layers.end(), true, "Unknown layer ID");
+	const Layer &layer = layer_it->second;
+
+	const Transform3D parent_transform = is_inside_tree() ? get_global_transform() : get_transform();
+	const int block_size = (1 << _parent_mesh_block_size_po2) << layer.lod_index;
+
+	for (const auto &block_entry : layer.blocks) {
+		const Block &block = *_blocks[block_entry.second];
+		if (is_instance_block_pending_in_area(
+					block.awaiting_result, block.grid_position, block_size, parent_transform, area_world
+			)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Read-only query: returns the world-space transforms of the instances of one layer whose origin lies inside
+// `area_world`. Multimesh instances are decoded from the raw buffer (`multimesh_get_buffer`) rather than from the typed
+// per-instance accessors, because the latter return identity/zero when the dummy (headless) renderer is in use, whereas
+// the buffer round-trips on every renderer. Scene instances are read from their nodes.
+// The multimesh buffer layout is transform (12 floats, 3x4 row-major) followed by color (4 floats, if enabled) and
+// custom data (4 floats, if enabled).
+Array VoxelInstancer::query_instance_transforms(const int layer_id, const AABB area_world) const {
+	ZN_PROFILE_SCOPE();
+
+	Array result;
+
+	const auto layer_it = _layers.find(layer_id);
+	ERR_FAIL_COND_V_MSG(layer_it == _layers.end(), result, "Unknown layer ID");
+	const Layer &layer = layer_it->second;
+
+	StdVector<Transform3D> decoded;
+
+	const Transform3D parent_transform = is_inside_tree() ? get_global_transform() : get_transform();
+	const int block_size = (1 << _parent_mesh_block_size_po2) << layer.lod_index;
+
+	for (const auto &block_entry : layer.blocks) {
+		const Block &block = *_blocks[block_entry.second];
+
+		const Transform3D block_transform =
+				parent_transform * Transform3D(Basis(), Vector3(block.grid_position * block_size));
+
+		// Skip blocks that cannot intersect the area
+		const AABB block_aabb_world =
+				block_transform.xform(AABB(Vector3(), Vector3(block_size, block_size, block_size)));
+		if (!block_aabb_world.intersects(area_world)) {
+			continue;
+		}
+
+		for (const SceneInstance &si : block.scene_instances) {
+			if (si.root == nullptr || !si.root->is_inside_tree()) {
+				continue;
+			}
+			const Transform3D t = si.root->get_global_transform();
+			if (area_world.has_point(t.origin)) {
+				result.push_back(t);
+			}
+		}
+
+		if (!block.multimesh_instance.is_valid()) {
+			continue;
+		}
+		Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
+		if (multimesh.is_null()) {
+			continue;
+		}
+
+		StdVector<Transform3f> local_transforms;
+		const bool is_decoded = decode_multimesh_transforms(**multimesh, local_transforms);
+		ERR_CONTINUE(!is_decoded);
+
+		append_world_transforms_in_area(local_transforms, block_transform, area_world, decoded);
+	}
+
+	for (const Transform3D &t : decoded) {
+		result.push_back(t);
+	}
+
+	return result;
 }
 
 void VoxelInstancer::debug_get_instance_counts(StdUnorderedMap<uint32_t, uint32_t> &counts_per_layer) const {
@@ -3118,13 +3504,9 @@ Node3D *VoxelInstancer::convert_to_nodes(const uint32_t flags) const {
 					mesh = src_mesh;
 				}
 
-				Ref<MultiMesh> multimesh;
-				if ((flags & NODE_CONVERSION_DUPLICATE_MULTIMESHES) != 0) {
-					Ref<MultiMesh> multimesh_copy = src_multimesh->duplicate();
-					multimesh_copy->set_mesh(mesh);
-				} else {
-					multimesh = src_multimesh;
-				}
+				const Ref<MultiMesh> multimesh = get_multimesh_for_node_conversion(
+						src_multimesh, mesh, (flags & NODE_CONVERSION_DUPLICATE_MULTIMESHES) != 0
+				);
 
 				MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 				mmi->set_multimesh(multimesh);
@@ -3281,8 +3663,7 @@ PackedStringArray VoxelInstancer::_get_configuration_warnings() const {
 
 void VoxelInstancer::get_configuration_warnings(PackedStringArray &warnings) const {
 	if (_parent == nullptr) {
-		warnings.append(
-				ZN_TTR("This node must be child of a {0}.").format(varray(VoxelLodTerrain::get_class_static()))
+		warnings.append(ZN_TTR("This node must be child of a {0}.").format(varray(VoxelLodTerrain::get_class_static()))
 		);
 	}
 	if (_library.is_null()) {
@@ -3326,6 +3707,488 @@ void VoxelInstancer::get_configuration_warnings(PackedStringArray &warnings) con
 
 #endif // TOOLS_ENABLED
 
+// Exclusion volumes
+
+void VoxelInstancer::update_exclusion_cell_size() {
+	_exclusion_index.set_cell_size(1 << _parent_mesh_block_size_po2);
+}
+
+Error VoxelInstancer::set_exclusion_volume(const int64_t key, Ref<VoxelInstancerExclusionVolume> volume) {
+	ERR_FAIL_COND_V_MSG(
+			!Thread::is_main_thread(), ERR_UNAUTHORIZED, "Exclusion volumes can only be changed from the main thread"
+	);
+	ERR_FAIL_COND_V(volume.is_null(), ERR_INVALID_PARAMETER);
+
+	const InstancerExclusionVolume new_data = volume->to_data();
+
+	// Keep the previous version, it is needed to know which blocks lose their mask
+	const InstancerExclusionVolume *previous_ptr = _exclusion_index.get_volume(key);
+	const bool had_previous = previous_ptr != nullptr;
+	InstancerExclusionVolume previous;
+	if (had_previous) {
+		previous = *previous_ptr;
+	}
+
+	const InstancerExclusionIndex::SetResult result = _exclusion_index.set_volume(key, new_data);
+	ERR_FAIL_COND_V_MSG(
+			result == InstancerExclusionIndex::SET_INVALID,
+			ERR_INVALID_PARAMETER,
+			"Invalid exclusion volume (values must be finite, sizes positive, the direction normalized, the half angle "
+			"in "
+			"(0, PI], min_y <= max_y and item IDs >= 0)"
+	);
+	ERR_FAIL_COND_V_MSG(
+			result == InstancerExclusionIndex::SET_TOO_LARGE,
+			ERR_INVALID_PARAMETER,
+			"Exclusion volume is too large (it covers too many blocks)"
+	);
+
+	++_exclusion_revision;
+	enqueue_exclusion_refresh(had_previous ? &previous : nullptr, &new_data);
+	return OK;
+}
+
+bool VoxelInstancer::remove_exclusion_volume(const int64_t key) {
+	ERR_FAIL_COND_V_MSG(!Thread::is_main_thread(), false, "Exclusion volumes can only be changed from the main thread");
+
+	const InstancerExclusionVolume *previous_ptr = _exclusion_index.get_volume(key);
+	if (previous_ptr == nullptr) {
+		return false;
+	}
+	const InstancerExclusionVolume previous = *previous_ptr;
+
+	_exclusion_index.remove_volume(key);
+	++_exclusion_revision;
+	enqueue_exclusion_refresh(&previous, nullptr);
+	return true;
+}
+
+void VoxelInstancer::clear_exclusion_volumes() {
+	ERR_FAIL_COND_MSG(!Thread::is_main_thread(), "Exclusion volumes can only be changed from the main thread");
+
+	if (_exclusion_index.get_volume_count() == 0) {
+		return;
+	}
+
+	// Keep them, they are needed to know which blocks lose their mask
+	StdVector<InstancerExclusionVolume> removed;
+	_exclusion_index.get_all_volumes(removed);
+	_exclusion_index.clear();
+	++_exclusion_revision;
+	for (const InstancerExclusionVolume &v : removed) {
+		enqueue_exclusion_refresh(&v, nullptr);
+	}
+}
+
+int VoxelInstancer::get_exclusion_volume_count() const {
+	return _exclusion_index.get_volume_count();
+}
+
+int64_t VoxelInstancer::get_exclusion_revision() const {
+	return _exclusion_revision;
+}
+
+int VoxelInstancer::get_pending_exclusion_refresh_count() const {
+	int count = _exclusion_refresh_queue.size();
+	for (const UniquePtr<Block> &block : _blocks) {
+		if (block->regenerate_in_flight) {
+			++count;
+		}
+	}
+	return count;
+}
+
+void VoxelInstancer::set_exclusion_refresh_blocks_per_frame(const int count) {
+	_exclusion_refresh_blocks_per_frame = math::max(count, 1);
+}
+
+int VoxelInstancer::get_exclusion_refresh_blocks_per_frame() const {
+	return _exclusion_refresh_blocks_per_frame;
+}
+
+Dictionary VoxelInstancer::debug_get_exclusion_stats() const {
+	Dictionary d;
+	d["refiltered_blocks"] = static_cast<int64_t>(_exclusion_stats.refiltered_blocks);
+	d["regenerated_blocks"] = static_cast<int64_t>(_exclusion_stats.regenerated_blocks);
+	d["filtered_instances"] = static_cast<int64_t>(_exclusion_stats.filtered_instances);
+	d["volume_tests"] = static_cast<int64_t>(_exclusion_stats.volume_tests);
+	d["buffer_readbacks"] = static_cast<int64_t>(_exclusion_stats.buffer_readbacks);
+	return d;
+}
+
+void VoxelInstancer::debug_reset_exclusion_stats() {
+	_exclusion_stats = ExclusionStats();
+}
+
+bool VoxelInstancer::apply_exclusion_filter(
+		const uint16_t layer_id,
+		const Vector3i grid_position,
+		const unsigned int lod_index,
+		StdVector<Transform3f> &transforms
+) {
+	if (_exclusion_index.get_volume_count() == 0) {
+		return false;
+	}
+	ZN_PROFILE_SCOPE();
+	const InstancerExclusionIndex::FilterStats stats =
+			_exclusion_index.filter_transforms(layer_id, grid_position, lod_index, transforms);
+	_exclusion_stats.filtered_instances += stats.removed;
+	_exclusion_stats.volume_tests += stats.tests;
+	return stats.removed > 0;
+}
+
+void VoxelInstancer::enqueue_exclusion_refresh(
+		const InstancerExclusionVolume *old_volume,
+		const InstancerExclusionVolume *new_volume
+) {
+	Box3f old_bounds;
+	Box3f new_bounds;
+	if (old_volume != nullptr) {
+		old_bounds = old_volume->get_bounds();
+	}
+	if (new_volume != nullptr) {
+		new_bounds = new_volume->get_bounds();
+	}
+
+	const int cell_size = _exclusion_index.get_cell_size();
+
+	for (auto layer_it = _layers.begin(); layer_it != _layers.end(); ++layer_it) {
+		const int layer_id = layer_it->first;
+		const Layer &layer = layer_it->second;
+
+		const bool old_applies = old_volume != nullptr && old_volume->applies_to_item(layer_id);
+		const bool new_applies = new_volume != nullptr && new_volume->applies_to_item(layer_id);
+		if (!old_applies && !new_applies) {
+			continue;
+		}
+		const Box3f *old_ptr = old_applies ? &old_bounds : nullptr;
+		const Box3f *new_ptr = new_applies ? &new_bounds : nullptr;
+
+		const auto visit = [&](const Vector3i pos) {
+			const Box3f block_box = InstancerExclusionIndex::get_block_box(pos, layer.lod_index, cell_size);
+			InstancerExclusionRefreshAction action;
+			if (InstancerExclusionRefreshQueue::get_action_for_volume_change(old_ptr, new_ptr, block_box, action)) {
+				InstancerExclusionRefreshKey key;
+				key.layer_id = layer_id;
+				key.block_position = pos;
+				key.lod_index = layer.lod_index;
+				_exclusion_refresh_queue.push(key, action);
+			}
+		};
+
+		// Range of blocks that can be affected
+		Vector3f smin;
+		Vector3f smax;
+		if (old_ptr != nullptr && new_ptr != nullptr) {
+			smin = Vector3f(
+					math::min(old_ptr->min.x, new_ptr->min.x),
+					math::min(old_ptr->min.y, new_ptr->min.y),
+					math::min(old_ptr->min.z, new_ptr->min.z)
+			);
+			smax = Vector3f(
+					math::max(old_ptr->max.x, new_ptr->max.x),
+					math::max(old_ptr->max.y, new_ptr->max.y),
+					math::max(old_ptr->max.z, new_ptr->max.z)
+			);
+		} else if (old_ptr != nullptr) {
+			smin = old_ptr->min;
+			smax = old_ptr->max;
+		} else {
+			smin = new_ptr->min;
+			smax = new_ptr->max;
+		}
+
+		const float block_size = static_cast<float>(cell_size << layer.lod_index);
+		// One extra block on each side, because touching a boundary counts as intersecting
+		const Vector3i gmin(
+				static_cast<int>(std::floor(smin.x / block_size)) - 1,
+				static_cast<int>(std::floor(smin.y / block_size)) - 1,
+				static_cast<int>(std::floor(smin.z / block_size)) - 1
+		);
+		const Vector3i gmax(
+				static_cast<int>(std::floor(smax.x / block_size)) + 1,
+				static_cast<int>(std::floor(smax.y / block_size)) + 1,
+				static_cast<int>(std::floor(smax.z / block_size)) + 1
+		);
+		const int64_t range_count = static_cast<int64_t>(gmax.x - gmin.x + 1) *
+				static_cast<int64_t>(gmax.y - gmin.y + 1) * static_cast<int64_t>(gmax.z - gmin.z + 1);
+
+		if (range_count > static_cast<int64_t>(layer.blocks.size())) {
+			// Fewer blocks than positions in the range
+			for (auto block_it = layer.blocks.begin(); block_it != layer.blocks.end(); ++block_it) {
+				visit(block_it->first);
+			}
+		} else {
+			Vector3i pos;
+			for (pos.z = gmin.z; pos.z <= gmax.z; ++pos.z) {
+				for (pos.y = gmin.y; pos.y <= gmax.y; ++pos.y) {
+					for (pos.x = gmin.x; pos.x <= gmax.x; ++pos.x) {
+						if (layer.blocks.find(pos) != layer.blocks.end()) {
+							visit(pos);
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+void VoxelInstancer::process_exclusion_refresh() {
+	if (_exclusion_refresh_queue.size() == 0 || _parent == nullptr || _library.is_null()) {
+		return;
+	}
+	ZN_PROFILE_SCOPE();
+
+	static thread_local StdVector<InstancerExclusionRefreshEntry> tls_entries;
+	StdVector<InstancerExclusionRefreshEntry> &entries = tls_entries;
+	_exclusion_refresh_queue.pop_batch(_exclusion_refresh_blocks_per_frame, entries);
+
+	for (const InstancerExclusionRefreshEntry &entry : entries) {
+		auto layer_it = _layers.find(entry.key.layer_id);
+		if (layer_it == _layers.end()) {
+			continue;
+		}
+		const Layer &layer = layer_it->second;
+		if (static_cast<int>(layer.lod_index) != entry.key.lod_index) {
+			continue;
+		}
+		auto block_it = layer.blocks.find(entry.key.block_position);
+		if (block_it == layer.blocks.end()) {
+			continue;
+		}
+		const unsigned int block_index = block_it->second;
+		if (_blocks[block_index]->awaiting_result) {
+			// Its result is on its way, and is filtered with the volumes of the time it is published
+			continue;
+		}
+
+		if (entry.action == EXCLUSION_REFRESH_REGENERATE) {
+			const Block &block = *_blocks[block_index];
+			const bool is_multimesh = Object::cast_to<const VoxelInstanceLibraryMultiMeshItem>(
+											  _library->get_item(block.layer_id)
+									  ) != nullptr;
+			// MultiMesh blocks are only generated again when instances are missing and were not kept. Generating reads
+			// the mesh back, which does not exactly reproduce the original scatter.
+			if (!is_multimesh || (block.lacks_excluded_instances && !block.has_unfiltered)) {
+				if (regenerate_block_async(block_index)) {
+					continue;
+				}
+			}
+		}
+		refilter_block(block_index);
+	}
+
+	entries.clear();
+}
+
+bool VoxelInstancer::publish_block_transforms(const unsigned int block_index, Span<const Transform3f> transforms) {
+	Ref<World3D> world_ref = get_world_3d();
+	if (world_ref.is_null()) {
+		return false;
+	}
+	Block &block = *_blocks[block_index];
+	const VoxelInstanceLibraryItem *item = _library->get_item(block.layer_id);
+	if (item == nullptr) {
+		return false;
+	}
+	Layer &layer = get_layer(block.layer_id);
+
+	const int lod_block_size = (1 << _parent_mesh_block_size_po2) << block.lod_index;
+	const Transform3D block_local_transform(Basis(), Vector3(block.grid_position * lod_block_size));
+	const Transform3D block_transform = get_global_transform() * block_local_transform;
+
+	update_block_from_transforms(
+			block_index,
+			transforms,
+			block.grid_position,
+			layer,
+			*item,
+			block.layer_id,
+			**world_ref,
+			block_transform,
+			block_local_transform.origin
+	);
+	return true;
+}
+
+void VoxelInstancer::refilter_block(const unsigned int block_index) {
+	ZN_PROFILE_SCOPE();
+
+	Block &block = *_blocks[block_index];
+	const VoxelInstanceLibraryItem *item = _library->get_item(block.layer_id);
+	if (item == nullptr) {
+		return;
+	}
+
+	if (Object::cast_to<const VoxelInstanceLibraryMultiMeshItem>(item) != nullptr) {
+		const bool had_unfiltered = block.has_unfiltered;
+		// What is shown can only be kept as the unfiltered set if no volume removed anything from it before
+		const bool can_keep = !had_unfiltered && !block.lacks_excluded_instances;
+
+		StdVector<Transform3f> transforms;
+		if (had_unfiltered) {
+			transforms = block.unfiltered_transforms;
+		} else {
+			if (!block.multimesh_instance.is_valid()) {
+				// No instance in this block
+				return;
+			}
+			if (block.has_shown) {
+				transforms = block.shown_transforms;
+			} else {
+				++_exclusion_stats.buffer_readbacks;
+				Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
+				ERR_FAIL_COND(multimesh.is_null());
+				ERR_FAIL_COND(!decode_multimesh_transforms(**multimesh, transforms));
+			}
+		}
+
+		StdVector<Transform3f> unfiltered;
+		if (can_keep) {
+			unfiltered = transforms;
+		}
+
+		const InstancerExclusionIndex::FilterStats stats =
+				_exclusion_index.filter_transforms(block.layer_id, block.grid_position, block.lod_index, transforms);
+		_exclusion_stats.volume_tests += stats.tests;
+		if (stats.removed == 0 && !had_unfiltered) {
+			return;
+		}
+		_exclusion_stats.filtered_instances += stats.removed;
+		++_exclusion_stats.refiltered_blocks;
+
+		// With a kept set, the result can have more instances than what is shown
+		if (!publish_block_transforms(block_index, to_span_const(transforms))) {
+			return;
+		}
+
+		if (stats.removed == 0) {
+			block.drop_unfiltered_transforms();
+			block.lacks_excluded_instances = false;
+		} else {
+			block.lacks_excluded_instances = true;
+			if (can_keep) {
+				block.unfiltered_transforms = std::move(unfiltered);
+				block.has_unfiltered = true;
+			}
+		}
+
+	} else if (Object::cast_to<const VoxelInstanceLibrarySceneItem>(item) != nullptr) {
+		if (block.scene_instances.size() == 0) {
+			return;
+		}
+
+		const unsigned int base_block_size = 1 << _parent_mesh_block_size_po2;
+		StdVector<Vector3f> positions;
+		get_instance_positions_local(block, base_block_size, positions, nullptr);
+
+		const Vector3f block_origin = to_vec3f(Vector3(block.grid_position * (base_block_size << block.lod_index)));
+		for (Vector3f &p : positions) {
+			p += block_origin;
+		}
+
+		StdVector<uint32_t> removed_indices;
+		const InstancerExclusionIndex::FilterStats stats = _exclusion_index.find_excluded_positions(
+				block.layer_id, block.grid_position, block.lod_index, to_span_const(positions), removed_indices
+		);
+		_exclusion_stats.volume_tests += stats.tests;
+		if (stats.removed == 0) {
+			return;
+		}
+		_exclusion_stats.filtered_instances += stats.removed;
+		++_exclusion_stats.refiltered_blocks;
+
+		// Instances are not edited by this, the caller will not mark them as modified
+		remove_scene_instances_by_index(block, to_span_const(removed_indices));
+		block.lacks_excluded_instances = true;
+	}
+}
+
+bool VoxelInstancer::regenerate_block_async(const unsigned int block_index) {
+	ZN_PROFILE_SCOPE();
+
+	Block &block = *_blocks[block_index];
+
+	Ref<VoxelInstanceLibraryItem> item = _library->get_item(block.layer_id);
+	if (item.is_null() || item->get_generator().is_null()) {
+		return false;
+	}
+
+	// Edited instances are not generated, and cannot be brought back by generating them
+	{
+		const Lod &lod = _lods[block.lod_index];
+		const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
+		const Vector3i data_min_pos = block.grid_position * render_to_data_factor;
+		const Vector3i data_max_pos = data_min_pos + Vector3iUtil::create(render_to_data_factor);
+		Vector3i data_pos;
+		for (data_pos.z = data_min_pos.z; data_pos.z < data_max_pos.z; ++data_pos.z) {
+			for (data_pos.y = data_min_pos.y; data_pos.y < data_max_pos.y; ++data_pos.y) {
+				for (data_pos.x = data_min_pos.x; data_pos.x < data_max_pos.x; ++data_pos.x) {
+					if (lod.edited_data_blocks.find(data_pos) != lod.edited_data_blocks.end()) {
+						return false;
+					}
+				}
+			}
+		}
+	}
+
+	const VoxelLodTerrain *parent_vlt = Object::cast_to<VoxelLodTerrain>(_parent);
+	const VoxelTerrain *parent_vt = Object::cast_to<VoxelTerrain>(_parent);
+
+	Array surface_arrays;
+	int32_t vertex_range_end = -1;
+	int32_t index_range_end = -1;
+	if (parent_vlt != nullptr) {
+		surface_arrays = parent_vlt->get_mesh_block_surface(
+				block.grid_position, block.lod_index, vertex_range_end, index_range_end
+		);
+	} else if (parent_vt != nullptr) {
+		surface_arrays = parent_vt->get_mesh_block_surface(block.grid_position);
+	}
+
+	bool has_surface = false;
+	if (surface_arrays.size() > 0) {
+		PackedVector3Array vertices = surface_arrays[ArrayMesh::ARRAY_VERTEX];
+		PackedVector3Array normals = surface_arrays[ArrayMesh::ARRAY_NORMAL];
+		has_surface = vertices.size() > 0 && normals.size() > 0;
+	}
+
+	if (!has_surface) {
+		// Nothing to put instances on
+		StdVector<Transform3f> empty;
+		if (publish_block_transforms(block_index, to_span_const(empty))) {
+			++_exclusion_stats.regenerated_blocks;
+			block.drop_unfiltered_transforms();
+			block.lacks_excluded_instances = false;
+		}
+		return true;
+	}
+
+	const uint32_t request_id = ++_next_request_id;
+
+	GenerateInstancesBlockTask *task = ZN_NEW(GenerateInstancesBlockTask);
+	task->mesh_block_grid_position = block.grid_position;
+	task->layer_id = block.layer_id;
+	task->mesh_block_size = static_cast<int>(1 << _parent_mesh_block_size_po2) << block.lod_index;
+	task->lod_index = block.lod_index;
+	task->edited_mask = 0;
+	task->request_id = request_id;
+	task->up_mode = _up_mode;
+	task->surface_arrays = surface_arrays;
+	task->vertex_range_end = vertex_range_end;
+	task->index_range_end = index_range_end;
+	task->generator = item->get_generator();
+	task->voxel_generator = _parent->get_generator();
+	task->output_queue = _loading_results;
+
+	block.generation_request_id = request_id;
+	block.awaiting_result = true;
+	block.regenerate_in_flight = true;
+
+	VoxelEngine::get_singleton().push_async_task(task);
+	return true;
+}
+
 void VoxelInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_library", "library"), &VoxelInstancer::set_library);
 	ClassDB::bind_method(D_METHOD("get_library"), &VoxelInstancer::get_library);
@@ -3335,6 +4198,11 @@ void VoxelInstancer::_bind_methods() {
 
 	ClassDB::bind_method(
 			D_METHOD("remove_instances_in_sphere", "center", "radius"), &VoxelInstancer::remove_instances_in_sphere
+	);
+
+	ClassDB::bind_method(
+			D_METHOD("query_instance_transforms", "layer_id", "area_world"),
+			&VoxelInstancer::query_instance_transforms
 	);
 
 	ClassDB::bind_method(D_METHOD("debug_get_block_count"), &VoxelInstancer::debug_get_block_count);
@@ -3372,6 +4240,25 @@ void VoxelInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_fading_duration", "duration"), &VoxelInstancer::set_fading_duration);
 	ClassDB::bind_method(D_METHOD("get_fading_duration"), &VoxelInstancer::get_fading_duration);
 
+	ClassDB::bind_method(D_METHOD("has_pending_blocks", "layer_id", "area_world"), &VoxelInstancer::has_pending_blocks);
+	ClassDB::bind_method(D_METHOD("set_exclusion_volume", "key", "volume"), &VoxelInstancer::set_exclusion_volume);
+	ClassDB::bind_method(D_METHOD("remove_exclusion_volume", "key"), &VoxelInstancer::remove_exclusion_volume);
+	ClassDB::bind_method(D_METHOD("clear_exclusion_volumes"), &VoxelInstancer::clear_exclusion_volumes);
+	ClassDB::bind_method(D_METHOD("get_exclusion_volume_count"), &VoxelInstancer::get_exclusion_volume_count);
+	ClassDB::bind_method(D_METHOD("get_exclusion_revision"), &VoxelInstancer::get_exclusion_revision);
+	ClassDB::bind_method(
+			D_METHOD("get_pending_exclusion_refresh_count"), &VoxelInstancer::get_pending_exclusion_refresh_count
+	);
+	ClassDB::bind_method(
+			D_METHOD("set_exclusion_refresh_blocks_per_frame", "count"),
+			&VoxelInstancer::set_exclusion_refresh_blocks_per_frame
+	);
+	ClassDB::bind_method(
+			D_METHOD("get_exclusion_refresh_blocks_per_frame"), &VoxelInstancer::get_exclusion_refresh_blocks_per_frame
+	);
+	ClassDB::bind_method(D_METHOD("debug_get_exclusion_stats"), &VoxelInstancer::debug_get_exclusion_stats);
+	ClassDB::bind_method(D_METHOD("debug_reset_exclusion_stats"), &VoxelInstancer::debug_reset_exclusion_stats);
+
 	ADD_PROPERTY(
 			PropertyInfo(
 					Variant::OBJECT, "library", PROPERTY_HINT_RESOURCE_TYPE, VoxelInstanceLibrary::get_class_static()
@@ -3397,6 +4284,14 @@ void VoxelInstancer::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "fading_enabled"), "set_fading_enabled", "get_fading_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fading_duration"), "set_fading_duration", "get_fading_duration");
+
+	ADD_PROPERTY(
+			PropertyInfo(
+					Variant::INT, "exclusion_refresh_blocks_per_frame", PROPERTY_HINT_RANGE, "1,1024,1,or_greater"
+			),
+			"set_exclusion_refresh_blocks_per_frame",
+			"get_exclusion_refresh_blocks_per_frame"
+	);
 
 	BIND_CONSTANT(MAX_LOD);
 
