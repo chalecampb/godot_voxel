@@ -53,7 +53,29 @@ unsigned int detail::select_near_mesh_lod_index(
 	const int camera_column_z = static_cast<int>(std::floor(camera_local_position.z / lod_block_size));
 	const int64_t dx = static_cast<int64_t>(camera_column_x) - block_grid_position.x;
 	const int64_t dz = static_cast<int64_t>(camera_column_z) - block_grid_position.z;
-	return (std::abs(dx) <= 1 && std::abs(dz) <= 1) ? 0 : 1;
+	return (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1) ? 0 : 1;
+}
+
+unsigned int detail::select_near_mesh_lod_index_with_hide(
+		const Vector3 camera_local_position,
+		const int lod_block_size,
+		const Vector3i block_grid_position,
+		const unsigned int current_mesh_lod,
+		const float distance_squared,
+		const float hide_distance,
+		const bool hide_beyond_max_lod
+) {
+	if (hide_beyond_max_lod) {
+		const float hide_distance_squared = math::squared(hide_distance);
+		if (current_mesh_lod >= 2) {
+			if (distance_squared >= hide_distance_squared) {
+				return 2;
+			}
+		} else if (distance_squared > math::squared(hide_distance * 1.05f)) {
+			return 2;
+		}
+	}
+	return select_near_mesh_lod_index(camera_local_position, lod_block_size, block_grid_position);
 }
 
 namespace {
@@ -81,6 +103,7 @@ VoxelInstancer::~VoxelInstancer() {
 
 void VoxelInstancer::clear_blocks() {
 	ZN_PROFILE_SCOPE();
+	_near_mesh_camera_column_valid = false;
 	// Destroy blocks, keep configured layers
 	for (auto it = _blocks.begin(); it != _blocks.end(); ++it) {
 		Block &block = **it;
@@ -147,6 +170,7 @@ void VoxelInstancer::_notification(int p_what) {
 			break;
 
 		case NOTIFICATION_PARENTED: {
+			_near_mesh_camera_column_valid = false;
 			VoxelLodTerrain *vlt = Object::cast_to<VoxelLodTerrain>(get_parent());
 			if (vlt != nullptr) {
 				_parent = vlt;
@@ -518,15 +542,81 @@ void VoxelInstancer::process_mesh_lods() {
 	const Transform3D gtrans = get_global_transform();
 	const Vector3 cam_pos_global = get_global_camera_position(*this);
 	const Vector3 cam_pos_local = gtrans.affine_inverse().xform(cam_pos_global);
+	const bool instancer_is_visible = is_visible_in_tree();
 
 	ERR_FAIL_COND(_parent == nullptr);
 	const unsigned int block_size = 1 << _parent_mesh_block_size_po2;
 
 	const float hysteresis = 1.05;
 
-	const uint64_t time_up_time = Time::get_singleton()->get_ticks_usec() + _mesh_lod_update_budget_microseconds;
+	bool has_near_mesh_item = false;
+	for (const auto &layer_pair : _layers) {
+		const VoxelInstanceLibraryItem *item_base = _library->get_item_const(layer_pair.first);
+		const VoxelInstanceLibraryMultiMeshItem *item = Object::cast_to<VoxelInstanceLibraryMultiMeshItem>(item_base);
+		if (
+				item != nullptr && item->get_use_near_mesh_neighborhood() &&
+				item->get_multimesh_settings().mesh_lod_count == 2
+		) {
+			has_near_mesh_item = true;
+			break;
+		}
+	}
 
-	const bool instancer_is_visible = is_visible_in_tree();
+	if (has_near_mesh_item) {
+		const Vector2i camera_column(
+				static_cast<int>(std::floor(cam_pos_local.x / static_cast<float>(block_size))),
+				static_cast<int>(std::floor(cam_pos_local.z / static_cast<float>(block_size)))
+		);
+		if (!_near_mesh_camera_column_valid || camera_column != _near_mesh_last_camera_column) {
+			_near_mesh_camera_column_valid = true;
+			_near_mesh_last_camera_column = camera_column;
+
+			// Camera-column transitions are rare. Update opted-in render blocks synchronously so the
+			// entire 3x3 neighborhood changes together, independent of the ordinary time budget.
+			for (UniquePtr<Block> &block_ptr : _blocks) {
+				Block &block = *block_ptr;
+				if (!block.multimesh_instance.is_valid()) {
+					continue;
+				}
+				const VoxelInstanceLibraryItem *item_base = _library->get_item_const(block.layer_id);
+				const VoxelInstanceLibraryMultiMeshItem *item =
+						Object::cast_to<VoxelInstanceLibraryMultiMeshItem>(item_base);
+				if (
+						item == nullptr || !item->get_use_near_mesh_neighborhood() ||
+						item->get_multimesh_settings().mesh_lod_count != 2
+				) {
+					continue;
+				}
+
+				const VoxelInstanceLibraryMultiMeshItem::Settings &settings = item->get_multimesh_settings();
+				const bool hide_beyond_max_lod = item->get_hide_beyond_max_lod();
+				const Span<const float> distance_ratios = item->get_mesh_lod_distance_ratios();
+				const float max_distance = _mesh_lod_distances[block.lod_index];
+				const int lod_block_size = block_size << block.lod_index;
+				const int half_size = lod_block_size >> 1;
+				const Vector3 block_center_local(block.grid_position * lod_block_size + Vector3i(half_size, half_size, half_size));
+				const float distance_squared = cam_pos_local.distance_squared_to(block_center_local);
+				const float hide_distance = distance_ratios[1] * max_distance;
+				const unsigned int current_mesh_lod = detail::select_near_mesh_lod_index_with_hide(
+						cam_pos_local,
+						lod_block_size,
+						block.grid_position,
+						block.current_mesh_lod,
+						distance_squared,
+						hide_distance,
+						hide_beyond_max_lod
+				);
+				if (block.current_mesh_lod != current_mesh_lod) {
+					block.current_mesh_lod = current_mesh_lod;
+					update_mesh_from_mesh_lod(block, settings, hide_beyond_max_lod, instancer_is_visible);
+				}
+			}
+		}
+	} else {
+		_near_mesh_camera_column_valid = false;
+	}
+
+	const uint64_t time_up_time = Time::get_singleton()->get_ticks_usec() + _mesh_lod_update_budget_microseconds;
 
 	// const unsigned int initial_mesh_lod_time_sliced_block_index = _mesh_lod_time_sliced_block_index;
 
@@ -588,23 +678,36 @@ void VoxelInstancer::process_mesh_lods() {
 			// Compute current mesh LOD index (note, block.current_mesh_lod can totally be out of range due to eventual
 			// config changes, or even as a way to force an update. This will bring it back in range)
 			unsigned int current_mesh_lod = block.current_mesh_lod;
-			while (current_mesh_lod + 1 < extended_mesh_lod_count &&
-				   distance_squared > math::squared(
+			if (item->get_use_near_mesh_neighborhood() && settings.mesh_lod_count == 2) {
+				const float hide_distance = distance_ratios[1] * max_distance;
+				current_mesh_lod = detail::select_near_mesh_lod_index_with_hide(
+						cam_pos_local,
+						lod_block_size,
+						block.grid_position,
+						current_mesh_lod,
+						distance_squared,
+						hide_distance,
+						hide_beyond_max_lod
+				);
+			} else {
+				while (current_mesh_lod + 1 < extended_mesh_lod_count &&
+					   distance_squared > math::squared(
 											  distance_ratios[current_mesh_lod] *
 											  max_distance
 											  // Exit distance is slightly higher so it has less chance to oscillate
 											  // often when near the threshold
 											  * hysteresis
-									  )) {
-				// Decrease detail
-				++current_mesh_lod;
-			}
-			while (current_mesh_lod > 0 &&
-				   (distance_squared < math::squared(distance_ratios[current_mesh_lod - 1] * max_distance)
-					// Allow mesh LOD index to go down if count is set lower
-					|| current_mesh_lod >= extended_mesh_lod_count)) {
-				// Increase detail
-				--current_mesh_lod;
+								  )) {
+					// Decrease detail
+					++current_mesh_lod;
+				}
+				while (current_mesh_lod > 0 &&
+					   (distance_squared < math::squared(distance_ratios[current_mesh_lod - 1] * max_distance)
+						// Allow mesh LOD index to go down if count is set lower
+						|| current_mesh_lod >= extended_mesh_lod_count)) {
+					// Increase detail
+					--current_mesh_lod;
+				}
 			}
 
 			// Apply if it changed
@@ -1147,6 +1250,7 @@ void VoxelInstancer::update_layer_scenes(int layer_id) {
 
 void VoxelInstancer::on_library_item_changed(int item_id, IInstanceLibraryItemListener::ChangeType change) {
 	ERR_FAIL_COND(_library.is_null());
+	_near_mesh_camera_column_valid = false;
 
 	// TODO It's unclear yet if some code paths do the right thing in case instances got edited
 
@@ -1632,6 +1736,8 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 	ZN_PROFILE_SCOPE();
 
 	const VoxelInstanceLibraryMultiMeshItem::Settings &settings = item.get_multimesh_settings();
+	const bool use_near_mesh_neighborhood = item.get_use_near_mesh_neighborhood() && settings.mesh_lod_count == 2;
+	const bool is_new_render_block = !block.multimesh_instance.is_valid();
 
 	if (transforms.size() == 0) {
 		if (block.multimesh_instance.is_valid()) {
@@ -1657,7 +1763,30 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 		// `multimesh_set_buffer` BY DOWNLOADING BACK THE BUFFER FROM THE GRAPHICS CARD which can incur a very harsh
 		// performance penalty
 		// TODO If we could use custom AABBs, we would not need this reordering
-		if (settings.mesh_lod_count > 0) {
+		if (use_near_mesh_neighborhood) {
+			const int lod_block_size = 1 << (_parent_mesh_block_size_po2 + block.lod_index);
+			const int half_size = lod_block_size >> 1;
+			const Vector3 camera_global = get_global_camera_position(*this);
+			const Vector3 camera_local = get_global_transform().affine_inverse().xform(camera_global);
+			const Vector3 block_center_local(
+					block.grid_position * lod_block_size + Vector3i(half_size, half_size, half_size)
+			);
+			const float distance_squared = camera_local.distance_squared_to(block_center_local);
+			const Span<const float> distance_ratios = item.get_mesh_lod_distance_ratios();
+			const float hide_distance = distance_ratios[1] * _mesh_lod_distances[block.lod_index];
+			const bool hide_beyond_max_lod = item.get_hide_beyond_max_lod();
+			const unsigned int current_mesh_lod =
+					is_new_render_block && hide_beyond_max_lod ? settings.mesh_lod_count : block.current_mesh_lod;
+			block.current_mesh_lod = detail::select_near_mesh_lod_index_with_hide(
+					camera_local,
+					lod_block_size,
+					block.grid_position,
+					current_mesh_lod,
+					distance_squared,
+					hide_distance,
+					hide_beyond_max_lod
+			);
+		} else if (settings.mesh_lod_count > 0) {
 			if (block.current_mesh_lod < settings.mesh_lod_count) {
 				multimesh->set_mesh(settings.mesh_lods[block.current_mesh_lod]);
 			}
@@ -1683,7 +1812,13 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 		block.multimesh_instance.set_cast_shadows_setting(settings.shadow_casting_setting);
 		block.multimesh_instance.set_gi_mode(settings.gi_mode);
 
-		if (settings.mesh_lod_count > 1 || (settings.mesh_lod_count == 1 && item.get_hide_beyond_max_lod())) {
+		if (use_near_mesh_neighborhood) {
+			update_mesh_from_mesh_lod(
+					block, settings, item.get_hide_beyond_max_lod(), is_inside_tree() && is_visible_in_tree()
+			);
+		} else if (
+				settings.mesh_lod_count > 1 || (settings.mesh_lod_count == 1 && item.get_hide_beyond_max_lod())
+		) {
 			// Hide for now, let the LOD system show/hide and assign the right mesh when it runs. We do this because
 			// the LOD system doesn't necessarily update every blocks every frame, which would flicker at their full
 			// LOD when spawning
@@ -3001,6 +3136,7 @@ void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned i
 
 void VoxelInstancer::set_mesh_block_size_po2(unsigned int p_mesh_block_size_po2) {
 	_parent_mesh_block_size_po2 = p_mesh_block_size_po2;
+	_near_mesh_camera_column_valid = false;
 }
 
 void VoxelInstancer::set_data_block_size_po2(unsigned int p_data_block_size_po2) {
