@@ -173,6 +173,24 @@ void test_instancer_near_mesh_neighborhood_selection() {
 	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(15.99f, 0, 0), 8, Vector3i(2, 0, 0)) == 0);
 	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(16.01f, 0, 0), 8, Vector3i(3, 0, 0)) == 0);
 	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(16.01f, 0, 0), 8, Vector3i(0, 0, 0)) == 1);
+
+	// The far mesh remains visible until the existing hysteresis hides it, and a hidden block
+	// re-enters only below the final hide distance. The 0/1 neighborhood choice is independent.
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(0, 0, 0), 1, 104.f * 104.f, 100.f, true) == 0
+	);
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(0, 0, 0), 1, 106.f * 106.f, 100.f, true) == 2
+	);
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(0, 0, 0), 2, 99.f * 99.f, 100.f, true) == 0
+	);
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(0, 0, 0), 2, 100.f * 100.f, 100.f, true) == 2
+	);
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(2, 0, 0), 2, 1000.f * 1000.f, 100.f, false) == 1
+	);
 }
 
 void test_instance_generator_material_filter_issue774() {

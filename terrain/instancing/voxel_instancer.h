@@ -44,6 +44,15 @@ namespace detail {
 unsigned int select_near_mesh_lod_index(
 		const Vector3 camera_local_position, const int lod_block_size, const Vector3i block_grid_position
 );
+unsigned int select_near_mesh_lod_index_with_hide(
+		const Vector3 camera_local_position,
+		const int lod_block_size,
+		const Vector3i block_grid_position,
+		const unsigned int current_mesh_lod,
+		const float distance_squared,
+		const float hide_distance,
+		const bool hide_beyond_max_lod
+);
 
 } // namespace detail
 
@@ -567,6 +576,8 @@ private:
 	// float _mesh_lod_update_camera_threshold_distance = 8.f;
 	unsigned int _mesh_lod_time_sliced_block_index = 0;
 	uint32_t _mesh_lod_update_budget_microseconds = 500;
+	Vector2i _near_mesh_last_camera_column;
+	bool _near_mesh_camera_column_valid = false;
 
 	unsigned int _collision_distance_time_sliced_block_index = 0;
 	uint32_t _collision_distance_update_budget_microseconds = 500;
