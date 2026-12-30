@@ -2,6 +2,8 @@
 #include "../../generators/voxel_generator.h"
 #include "../../streams/instance_data.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
+#include "../../terrain/instancing/voxel_instance_library_multimesh_item.h"
+#include "../../terrain/instancing/voxel_instancer.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/conv.h"
@@ -123,6 +125,63 @@ void test_instance_data_serialization() {
 			ZN_TEST_ASSERT(rot_dw <= rotation_error);
 		}
 	}
+}
+
+// Requirements: WRLD-12
+void test_instancer_near_mesh_neighborhood_selection() {
+	Ref<VoxelInstanceLibraryMultiMeshItem> item;
+	item.instantiate();
+	ZN_TEST_ASSERT(!item->get_use_near_mesh_neighborhood());
+	item->set_use_near_mesh_neighborhood(true);
+	ZN_TEST_ASSERT(item->get_use_near_mesh_neighborhood());
+	item->set_use_near_mesh_neighborhood(false);
+	ZN_TEST_ASSERT(!item->get_use_near_mesh_neighborhood());
+
+	const Vector3 camera_center(16.f, 800.f, 16.f);
+	for (int z = -1; z <= 1; ++z) {
+		for (int x = -1; x <= 1; ++x) {
+			ZN_TEST_ASSERT(
+					detail::select_near_mesh_lod_index(camera_center, 32, Vector3i(x, 0, z)) == 0
+			);
+		}
+	}
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(camera_center, 32, Vector3i(2, 0, 0)) == 1);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(camera_center, 32, Vector3i(2, 9, 2)) == 1);
+
+	// Crossing in either direction moves the protected square immediately, including diagonals.
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(31.99f, 0, 31.99f), 32, Vector3i(1, 0, 1)) == 0);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(32.01f, 0, 32.01f), 32, Vector3i(1, 0, 1)) == 0);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(32.01f, 0, 32.01f), 32, Vector3i(-1, 0, -1)) == 1);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(31.99f, 0, 31.99f), 32, Vector3i(-1, 0, -1)) == 0);
+
+	// Floor, rather than truncation, keeps negative coordinates in the correct signed column.
+	const Vector3 negative_camera(-0.01f, -300.f, -32.01f);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(negative_camera, 32, Vector3i(-2, 0, -3)) == 0);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(negative_camera, 32, Vector3i(0, 7, -1)) == 0);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(negative_camera, 32, Vector3i(1, 0, -1)) == 1);
+
+	// Selection uses each terrain LOD's actual block size, not a fixed 32 m footprint.
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(15.99f, 0, 0), 8, Vector3i(2, 0, 0)) == 0);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(16.01f, 0, 0), 8, Vector3i(3, 0, 0)) == 0);
+	ZN_TEST_ASSERT(detail::select_near_mesh_lod_index(Vector3(16.01f, 0, 0), 8, Vector3i(0, 0, 0)) == 1);
+
+	// The far mesh remains visible until the existing hysteresis hides it, and a hidden block
+	// re-enters only below the final hide distance. The 0/1 neighborhood choice is independent.
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(0, 0, 0), 1, 104.f * 104.f, 100.f, true) == 0
+	);
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(0, 0, 0), 1, 106.f * 106.f, 100.f, true) == 2
+	);
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(0, 0, 0), 2, 99.f * 99.f, 100.f, true) == 0
+	);
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(0, 0, 0), 2, 100.f * 100.f, 100.f, true) == 2
+	);
+	ZN_TEST_ASSERT(
+			detail::select_near_mesh_lod_index_with_hide(camera_center, 32, Vector3i(2, 0, 0), 2, 1000.f * 1000.f, 100.f, false) == 1
+	);
 }
 
 void test_instance_generator_material_filter_issue774() {
