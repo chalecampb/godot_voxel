@@ -26,6 +26,7 @@ void test_instance_generator_sdf_snap_discard_misses();
 void test_instance_generator_sdf_snap_fallback_picks_nearest_sample();
 void test_instance_generator_sdf_snap_discard_misses_keeps_seeded_instances();
 void test_instance_generator_block_transforms_match_separate_steps();
+void test_instancer_near_mesh_neighborhood_selection();
 
 } // namespace zylann::voxel::tests
 

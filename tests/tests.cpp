@@ -243,6 +243,7 @@ VOXEL_TEST(test_cached_2d_cache_exact_at_whole_metres);
 	VOXEL_TEST(test_island_finder);
 	VOXEL_TEST(test_unordered_remove_if);
 	VOXEL_TEST(test_instance_data_serialization);
+	VOXEL_TEST(test_instancer_near_mesh_neighborhood_selection);
 	VOXEL_TEST(test_transform_3d_array_zxy);
 	VOXEL_TEST(test_gpu_generation_min_lod_default_routes_every_lod_like_before);
 	VOXEL_TEST(test_gpu_generation_min_lod_splits_generation_by_lod);
