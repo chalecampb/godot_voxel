@@ -46,8 +46,22 @@
 #include "../../util/godot/classes/multimesh_instance_3d.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace zylann::voxel {
+
+unsigned int detail::select_near_mesh_lod_index(
+		const Vector3 camera_local_position, const int lod_block_size, const Vector3i block_grid_position
+) {
+	if (lod_block_size <= 0) {
+		return 1;
+	}
+	const int camera_column_x = static_cast<int>(std::floor(camera_local_position.x / lod_block_size));
+	const int camera_column_z = static_cast<int>(std::floor(camera_local_position.z / lod_block_size));
+	const int64_t dx = static_cast<int64_t>(camera_column_x) - block_grid_position.x;
+	const int64_t dz = static_cast<int64_t>(camera_column_z) - block_grid_position.z;
+	return (std::abs(dx) <= 1 && std::abs(dz) <= 1) ? 0 : 1;
+}
 
 namespace {
 StdVector<Transform3f> &get_tls_transform_cache() {
