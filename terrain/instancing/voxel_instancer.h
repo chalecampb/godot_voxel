@@ -36,6 +36,15 @@ class AsyncDependencyTracker;
 
 namespace voxel {
 
+namespace detail {
+
+// Returns mesh 0 for the camera column and its eight horizontal neighbors, mesh 1 otherwise.
+unsigned int select_near_mesh_lod_index(
+		const Vector3 camera_local_position, const int lod_block_size, const Vector3i block_grid_position
+);
+
+} // namespace detail
+
 class VoxelNode;
 class VoxelInstancerRigidBody;
 class VoxelInstanceComponent;
