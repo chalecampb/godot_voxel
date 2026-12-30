@@ -111,6 +111,9 @@ public:
 	bool get_hide_beyond_max_lod() const;
 	void set_hide_beyond_max_lod(bool enabled);
 
+	bool get_use_near_mesh_neighborhood() const;
+	void set_use_near_mesh_neighborhood(bool enabled);
+
 	void set_removal_behavior(const RemovalBehavior rb);
 	RemovalBehavior get_removal_behavior() const;
 
@@ -227,6 +230,7 @@ private:
 	Ref<PackedScene> _scene;
 	// This may be used if the terrain has no LOD or the item is on its last LOD
 	bool _hide_beyond_max_lod = false;
+	bool _use_near_mesh_neighborhood = false;
 	FixedArray<float, MAX_MESH_LODS> _mesh_lod_max_distance_ratios;
 
 	RemovalBehavior _removal_behavior = REMOVAL_BEHAVIOR_NONE;
