@@ -4,6 +4,7 @@
 #include "../../util/godot/core/rid.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/memory/memory.h"
+#include <atomic>
 
 ZN_GODOT_FORWARD_DECLARE(class RenderingDevice)
 
@@ -25,6 +26,9 @@ struct ComputeShaderInternal {
 };
 
 class ComputeShader;
+
+// Compiles GLSL compute source with the given device. Returns an invalid RID and logs an error on failure.
+RID load_compute_shader_from_glsl(RenderingDevice &rd, String source_text, String name);
 
 // See ComputeShaderResourceFactory
 struct ComputeShaderFactory {
@@ -50,7 +54,12 @@ public:
 	// Only use on GPU task thread
 	RID get_rid() const;
 
+	bool is_compilation_complete() const;
+	bool is_compilation_successful() const;
+
 private:
+	std::atomic_bool _compilation_complete{ false };
+	std::atomic_bool _compilation_successful{ false };
 	ComputeShaderInternal _internal;
 };
 

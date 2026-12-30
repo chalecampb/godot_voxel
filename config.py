@@ -62,6 +62,7 @@ def get_doc_classes():
         "VoxelInstanceLibraryMultiMeshItem",
         "VoxelInstanceLibrarySceneItem",
         "VoxelInstancer",
+        "VoxelInstancerExclusionVolume",
         "VoxelInstancerRigidBody",
         "VoxelLodTerrain",
         "VoxelMesher",

@@ -272,6 +272,136 @@ void test_expression_parser() {
 		ZN_TEST_ASSERT(result.error.id == ERROR_EXPECTED_ARGUMENT);
 		ZN_TEST_ASSERT(result.root == nullptr);
 	}
+	{
+		// A `(` is only a function call when it directly follows a name. After an operator it is grouping.
+		Result result = parse("x + (a)", Span<const Function>());
+		ZN_TEST_ASSERT(result.error.id == ERROR_NONE);
+		ZN_TEST_ASSERT(result.root != nullptr);
+		UniquePtr<VariableNode> node_x = make_unique_instance<VariableNode>("x");
+		UniquePtr<VariableNode> node_a = make_unique_instance<VariableNode>("a");
+		UniquePtr<OperatorNode> expected_root =
+				make_unique_instance<OperatorNode>(OperatorNode::ADD, std::move(node_x), std::move(node_a));
+		ZN_TEST_ASSERT(is_tree_equal(*result.root, *expected_root, Span<const Function>()));
+	}
+	{
+		Result result = parse("px + ((a-0.5))", Span<const Function>());
+		ZN_TEST_ASSERT(result.error.id == ERROR_NONE);
+		ZN_TEST_ASSERT(result.root != nullptr);
+		UniquePtr<VariableNode> node_px = make_unique_instance<VariableNode>("px");
+		UniquePtr<VariableNode> node_a = make_unique_instance<VariableNode>("a");
+		UniquePtr<NumberNode> node_half = make_unique_instance<NumberNode>(0.5f);
+		UniquePtr<OperatorNode> node_sub =
+				make_unique_instance<OperatorNode>(OperatorNode::SUBTRACT, std::move(node_a), std::move(node_half));
+		UniquePtr<OperatorNode> expected_root =
+				make_unique_instance<OperatorNode>(OperatorNode::ADD, std::move(node_px), std::move(node_sub));
+		ZN_TEST_ASSERT(is_tree_equal(*result.root, *expected_root, Span<const Function>()));
+	}
+	{
+		Result result = parse("a*(b+c)", Span<const Function>());
+		ZN_TEST_ASSERT(result.error.id == ERROR_NONE);
+		ZN_TEST_ASSERT(result.root != nullptr);
+		UniquePtr<VariableNode> node_a = make_unique_instance<VariableNode>("a");
+		UniquePtr<VariableNode> node_b = make_unique_instance<VariableNode>("b");
+		UniquePtr<VariableNode> node_c = make_unique_instance<VariableNode>("c");
+		UniquePtr<OperatorNode> node_add =
+				make_unique_instance<OperatorNode>(OperatorNode::ADD, std::move(node_b), std::move(node_c));
+		UniquePtr<OperatorNode> expected_root =
+				make_unique_instance<OperatorNode>(OperatorNode::MULTIPLY, std::move(node_a), std::move(node_add));
+		ZN_TEST_ASSERT(is_tree_equal(*result.root, *expected_root, Span<const Function>()));
+	}
+	{
+		Result result = parse("x+(y)*2", Span<const Function>());
+		ZN_TEST_ASSERT(result.error.id == ERROR_NONE);
+		ZN_TEST_ASSERT(result.root != nullptr);
+		UniquePtr<VariableNode> node_x = make_unique_instance<VariableNode>("x");
+		UniquePtr<VariableNode> node_y = make_unique_instance<VariableNode>("y");
+		UniquePtr<NumberNode> node_two = make_unique_instance<NumberNode>(2);
+		UniquePtr<OperatorNode> node_mul =
+				make_unique_instance<OperatorNode>(OperatorNode::MULTIPLY, std::move(node_y), std::move(node_two));
+		UniquePtr<OperatorNode> expected_root =
+				make_unique_instance<OperatorNode>(OperatorNode::ADD, std::move(node_x), std::move(node_mul));
+		ZN_TEST_ASSERT(is_tree_equal(*result.root, *expected_root, Span<const Function>()));
+	}
+	{
+		FixedArray<Function, 2> functions;
+		{
+			Function f;
+			f.name = "sqrt";
+			f.id = 0;
+			f.argument_count = 1;
+			f.func = [](Span<const float> args) { //
+				return Math::sqrt(args[0]);
+			};
+			functions[0] = f;
+		}
+		{
+			Function f;
+			f.name = "clamp";
+			f.id = 1;
+			f.argument_count = 3;
+			f.func = [](Span<const float> args) { //
+				return math::clamp(args[0], args[1], args[2]);
+			};
+			functions[1] = f;
+		}
+
+		{
+			// A real call still builds a function node
+			Result result = parse("sqrt(x)", to_span_const(functions));
+			ZN_TEST_ASSERT(result.error.id == ERROR_NONE);
+			ZN_TEST_ASSERT(result.root != nullptr);
+			UniquePtr<VariableNode> node_x = make_unique_instance<VariableNode>("x");
+			UniquePtr<FunctionNode> expected_root = make_unique_instance<FunctionNode>();
+			expected_root->function_id = 0;
+			expected_root->args[0] = std::move(node_x);
+			ZN_TEST_ASSERT(is_tree_equal(*result.root, *expected_root, to_span_const(functions)));
+		}
+		{
+			// Parenthesised argument inside a call, with a surrounding operator
+			Result result = parse("clamp(x + (y), 0, 1)", to_span_const(functions));
+			ZN_TEST_ASSERT(result.error.id == ERROR_NONE);
+			ZN_TEST_ASSERT(result.root != nullptr);
+			UniquePtr<VariableNode> node_x = make_unique_instance<VariableNode>("x");
+			UniquePtr<VariableNode> node_y = make_unique_instance<VariableNode>("y");
+			UniquePtr<OperatorNode> node_add =
+					make_unique_instance<OperatorNode>(OperatorNode::ADD, std::move(node_x), std::move(node_y));
+			UniquePtr<FunctionNode> expected_root = make_unique_instance<FunctionNode>();
+			expected_root->function_id = 1;
+			expected_root->args[0] = std::move(node_add);
+			expected_root->args[1] = make_unique_instance<NumberNode>(0);
+			expected_root->args[2] = make_unique_instance<NumberNode>(1);
+			ZN_TEST_ASSERT(is_tree_equal(*result.root, *expected_root, to_span_const(functions)));
+		}
+		{
+			// `(` after a number is an error, not a second operand
+			Result result = parse("2 (3)", to_span_const(functions));
+			ZN_TEST_ASSERT(result.error.id == ERROR_MULTIPLE_OPERANDS);
+			ZN_TEST_ASSERT(result.root == nullptr);
+		}
+		{
+			// `(` after `)` is an error, and must not be read as a call to `a`
+			Result result = parse("(a)(b)", to_span_const(functions));
+			ZN_TEST_ASSERT(result.error.id == ERROR_MULTIPLE_OPERANDS);
+			ZN_TEST_ASSERT(result.root == nullptr);
+		}
+		{
+			Result result = parse("(a)(1)", to_span_const(functions));
+			ZN_TEST_ASSERT(result.error.id == ERROR_MULTIPLE_OPERANDS);
+			ZN_TEST_ASSERT(result.root == nullptr);
+		}
+		{
+			// Operand directly after `)` is an error
+			Result result = parse("(a) b", to_span_const(functions));
+			ZN_TEST_ASSERT(result.error.id == ERROR_MULTIPLE_OPERANDS);
+			ZN_TEST_ASSERT(result.root == nullptr);
+		}
+		{
+			// `(` after a function call result is an error
+			Result result = parse("clamp(z,0,1) (a)", to_span_const(functions));
+			ZN_TEST_ASSERT(result.error.id == ERROR_MULTIPLE_OPERANDS);
+			ZN_TEST_ASSERT(result.root == nullptr);
+		}
+	}
 }
 
 } // namespace zylann::tests

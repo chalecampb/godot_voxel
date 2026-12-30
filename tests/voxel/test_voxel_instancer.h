@@ -5,6 +5,28 @@ namespace zylann::voxel::tests {
 
 void test_instance_data_serialization();
 void test_instance_generator_material_filter_issue774();
+void test_instance_generator_min_height_noise_default_is_inert();
+void test_instance_generator_min_height_noise_moves_the_limit();
+void test_instance_generator_min_height_noise_is_world_space_across_blocks_and_lod();
+void test_instance_generator_min_height_noise_is_deterministic();
+void test_instance_generator_min_height_noise_with_falloff();
+void test_instance_generator_min_height_noise_properties_round_trip();
+void test_instance_generator_geometry_seeding_reproduces_unchanged_triangles();
+void test_instance_generator_geometry_seeding_survives_sdf_edit();
+void test_instance_generator_geometry_seeding_layer_decorrelation();
+void test_instance_generator_geometry_seeding_density();
+void test_instance_generator_geometry_seeding_modes();
+void test_instance_generator_max_slope_noise_default_is_inert();
+void test_instance_generator_max_slope_noise_moves_the_limit();
+void test_instance_generator_max_slope_noise_is_world_space_across_blocks_and_lod();
+void test_instance_generator_max_slope_noise_is_deterministic();
+void test_instance_generator_max_slope_noise_with_falloff();
+void test_instance_generator_max_slope_noise_properties_round_trip();
+void test_instance_generator_sdf_snap_discard_misses();
+void test_instance_generator_sdf_snap_fallback_picks_nearest_sample();
+void test_instance_generator_sdf_snap_discard_misses_keeps_seeded_instances();
+void test_instance_generator_block_transforms_match_separate_steps();
+void test_instancer_near_mesh_neighborhood_selection();
 
 } // namespace zylann::voxel::tests
 

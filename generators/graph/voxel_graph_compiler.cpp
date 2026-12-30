@@ -7,9 +7,13 @@
 #include "../../util/profiling.h"
 #include "../../util/string/expression_parser.h"
 #include "../../util/string/format.h"
+#include "../../util/godot/core/string.h"
+#include "cached_2d_cache.h"
 #include "node_type_db.h"
 #include "voxel_graph_function.h"
 
+#include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace zylann::voxel::pg {
@@ -432,18 +436,7 @@ CompilationResult expand_expression_nodes(
 	return result;
 }
 
-struct NodePair {
-	uint32_t node1_id; // On node1's branch
-	uint32_t node2_id; // On node2's branch
-
-	inline bool operator==(const NodePair &other) const {
-		return node1_id == other.node1_id && node2_id == other.node2_id;
-	}
-
-	inline bool operator!=(const NodePair &other) const {
-		return node1_id != other.node1_id || node2_id != other.node2_id;
-	}
-};
+} // namespace
 
 bool is_node_equivalent(
 		const ProgramGraph &graph,
@@ -535,7 +528,6 @@ bool is_node_equivalent(
 	return true;
 }
 
-// Removes node 2 and moves its output connections to node 1. The two nodes must have the same type.
 void merge_node(ProgramGraph &graph, uint32_t node1_id, uint32_t node2_id, GraphRemappingInfo *remap_info) {
 	const ProgramGraph::Node &node1 = graph.get_node(node1_id);
 	const ProgramGraph::Node &node2 = graph.get_node(node2_id);
@@ -557,6 +549,102 @@ void merge_node(ProgramGraph &graph, uint32_t node1_id, uint32_t node2_id, Graph
 	graph.remove_node(node2_id);
 }
 
+namespace {
+
+inline uint64_t mix_equivalence_hash(uint64_t value, uint64_t hash) {
+	hash = (hash ^ value) * 0x100000001b3ull;
+	return hash ^ (hash >> 29);
+}
+
+// Values which compare equal in `is_node_equivalent` must hash equally. Variant equality requires the same type, treats
+// -0.0 as 0.0 and NaN as NaN. Types without a case here only contribute their type, which is coarse but safe.
+uint64_t hash_equivalence_value(const Variant &value, uint64_t hash) {
+	hash = mix_equivalence_hash(value.get_type(), hash);
+	switch (value.get_type()) {
+		case Variant::BOOL:
+			return mix_equivalence_hash(static_cast<bool>(value) ? 1 : 0, hash);
+		case Variant::INT:
+			return mix_equivalence_hash(static_cast<uint64_t>(static_cast<int64_t>(value)), hash);
+		case Variant::FLOAT: {
+			double number = value;
+			if (number == 0.0) {
+				number = 0.0;
+			} else if (std::isnan(number)) {
+				number = std::numeric_limits<double>::quiet_NaN();
+			}
+			uint64_t bits;
+			memcpy(&bits, &number, sizeof(bits));
+			return mix_equivalence_hash(bits, hash);
+		}
+		case Variant::STRING:
+		case Variant::STRING_NAME:
+			return mix_equivalence_hash(String(value).hash(), hash);
+		default:
+			return hash;
+	}
+}
+
+// Hash of everything `is_node_equivalent` compares, given the hashes of the node's immediate ancestors.
+uint64_t hash_node_structure(const ProgramGraph::Node &node, const StdUnorderedMap<uint32_t, uint64_t> &hashes) {
+	uint64_t hash = mix_equivalence_hash(node.type_id, 0xcbf29ce484222325ull);
+	if (node.type_id == VoxelGraphFunction::NODE_CUSTOM_INPUT) {
+		hash = mix_equivalence_hash(String(node.name).hash(), hash);
+	}
+	hash = mix_equivalence_hash(node.inputs.size(), hash);
+	hash = mix_equivalence_hash(node.params.size(), hash);
+	for (const Variant &param : node.params) {
+		hash = hash_equivalence_value(param, hash);
+	}
+	for (unsigned int input_index = 0; input_index < node.inputs.size(); ++input_index) {
+		const ProgramGraph::Port &input = node.inputs[input_index];
+		hash = mix_equivalence_hash(input.connections.size(), hash);
+		if (input.connections.size() == 0) {
+			ZN_ASSERT(node.default_inputs.size() == node.inputs.size());
+			hash = hash_equivalence_value(node.default_inputs[input_index], hash);
+		} else {
+			const ProgramGraph::PortLocation &src = input.connections[0];
+			hash = mix_equivalence_hash(src.port_index, hash);
+			hash = mix_equivalence_hash(hashes.at(src.node_id), hash);
+		}
+	}
+	return hash;
+}
+
+// Hashes every node, ancestors first. The traversal is iterative because graphs can be very deep.
+void hash_graph_structure(
+		const ProgramGraph &graph,
+		Span<const uint32_t> node_ids,
+		StdUnorderedMap<uint32_t, uint64_t> &hashes
+) {
+	StdVector<uint32_t> stack;
+	for (const uint32_t root_id : node_ids) {
+		stack.push_back(root_id);
+		while (!stack.empty()) {
+			const uint32_t node_id = stack.back();
+			if (hashes.find(node_id) != hashes.end()) {
+				stack.pop_back();
+				continue;
+			}
+			const ProgramGraph::Node &node = graph.get_node(node_id);
+			bool ancestors_hashed = true;
+			for (const ProgramGraph::Port &input : node.inputs) {
+				for (const ProgramGraph::PortLocation &src : input.connections) {
+					if (hashes.find(src.node_id) == hashes.end()) {
+						stack.push_back(src.node_id);
+						ancestors_hashed = false;
+					}
+				}
+			}
+			if (ancestors_hashed) {
+				hashes.insert({ node_id, hash_node_structure(node, hashes) });
+				stack.pop_back();
+			}
+		}
+	}
+}
+
+} // namespace
+
 // Finds nodes with equivalent parameters and equivalent ancestors, so they can be merged into a single branch.
 // This should be done preferably after expanding expressions and macros.
 // Automating this allows to create macros that use similar operations without loosing performance due to repetition.
@@ -568,10 +656,29 @@ void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info) {
 	StdVector<uint32_t> node_ids;
 	graph.get_node_ids(node_ids);
 
+	// Equivalent nodes always have the same structural hash, so only pairs sharing a hash need to be compared. Merging
+	// replaces an ancestor with one of the same hash, so hashes stay valid throughout. The hash is only a filter:
+	// collisions cost a comparison, nothing else.
+	StdUnorderedMap<uint32_t, uint64_t> hashes;
+	hash_graph_structure(graph, to_span(node_ids), hashes);
+
+	struct GroupPosition {
+		const StdVector<uint32_t> *group;
+		unsigned int index;
+	};
+	StdUnorderedMap<uint64_t, StdVector<uint32_t>> groups;
+	StdVector<GroupPosition> positions;
+	positions.reserve(node_ids.size());
+	for (const uint32_t node_id : node_ids) {
+		StdVector<uint32_t> &group = groups[hashes.at(node_id)];
+		positions.push_back({ &group, static_cast<unsigned int>(group.size()) });
+		group.push_back(node_id);
+	}
+
 	// Declaring here so we dont reallocate memory too much
 	StdVector<NodePair> equivalences;
 
-	// For each unique pair of nodes
+	// For each unique pair of nodes sharing a hash, ordered as the pairs of `node_ids`
 	for (unsigned int i = 0; i < node_ids.size(); ++i) {
 		// Nodes in the list might get removed in the process so we test if they still exist
 		const uint32_t node1_id = node_ids[i];
@@ -579,8 +686,9 @@ void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info) {
 		if (node1 == nullptr) {
 			continue;
 		}
-		for (unsigned int j = i + 1; j < node_ids.size(); ++j) {
-			const uint32_t node2_id = node_ids[j];
+		const StdVector<uint32_t> &group = *positions[i].group;
+		for (unsigned int j = positions[i].index + 1; j < group.size(); ++j) {
+			const uint32_t node2_id = group[j];
 			const ProgramGraph::Node *node2 = graph.try_get_node(node2_id);
 			if (node2 == nullptr) {
 				// Can have been merged
@@ -601,6 +709,8 @@ void merge_equivalences(ProgramGraph &graph, GraphRemappingInfo *remap_info) {
 		}
 	}
 }
+
+namespace {
 
 // For each node with auto-connect enabled, if they have non-connected ports supporting auto-connect, connects them to a
 // default input node. If no such node exists in the graph but it is present in input definitions of the graph, it is
@@ -810,16 +920,122 @@ void get_input_node_ids(
 	});
 }
 
+// Nodes replaced by their function contents during expansion. Cached2D and SampledRange2D only when
+// `expand_cached_2d` is set.
+inline bool is_function_expansion_node(const uint32_t type_id, const bool expand_cached_2d) {
+	return type_id == VoxelGraphFunction::NODE_FUNCTION ||
+			(expand_cached_2d &&
+			 (type_id == VoxelGraphFunction::NODE_CACHED_2D || type_id == VoxelGraphFunction::NODE_SAMPLED_RANGE_2D));
+}
+
+CompilationResult make_cached_2d_error(String message, const uint32_t node_id) {
+	CompilationResult result;
+	result.success = false;
+	result.node_id = node_id;
+	result.message = message;
+	return result;
+}
+
+// Applies the same checks as the Cached2D compile function, for paths that inline the node instead of compiling it.
+CompilationResult validate_cached_2d_node(const ProgramGraph::Node &node, const NodeTypeDB &type_db) {
+	ZN_ASSERT(node.params.size() >= 5);
+	const Ref<VoxelGraphFunction> func = node.params[0];
+
+	if (func.is_null()) {
+		return make_cached_2d_error("Cached2D: function is null", node.id);
+	}
+	{
+		const StdString problem = Cached2DCache::validate_params(
+				node.params[1].operator float(),
+				node.params[2].operator int64_t(),
+				node.params[3].operator int64_t(),
+				node.params[4].operator int64_t()
+		);
+		if (!problem.empty()) {
+			return make_cached_2d_error(String("Cached2D: ") + godot::to_godot(std::string_view(problem)), node.id);
+		}
+	}
+	if (!has_cached_2d_signature(**func)) {
+		return make_cached_2d_error("Cached2D: the function must have inputs [InputX, InputZ] and exactly one output", node.id);
+	}
+
+	ProgramGraph expanded;
+	const CompilationResult expand_result =
+			expand_graph(func->get_graph(), expanded, func->get_input_definitions(), nullptr, type_db, nullptr, false);
+	if (!expand_result.success) {
+		return make_cached_2d_error(
+				String("Cached2D subgraph: {0} (inner node {1})").format(varray(expand_result.message, expand_result.node_id)),
+				node.id
+		);
+	}
+
+	if (expanded.find_node([](const ProgramGraph::Node &inner) {
+			return inner.type_id == VoxelGraphFunction::NODE_CACHED_2D;
+		}) != ProgramGraph::NULL_ID) {
+		return make_cached_2d_error("Cached2D: nested Cached2D is not supported", node.id);
+	}
+	if (expanded.find_node([&type_db](const ProgramGraph::Node &inner) {
+			if (type_db.get_type(inner.type_id).category != CATEGORY_INPUT) {
+				return false;
+			}
+			return inner.type_id != VoxelGraphFunction::NODE_INPUT_X && inner.type_id != VoxelGraphFunction::NODE_INPUT_Z;
+		}) != ProgramGraph::NULL_ID) {
+		return make_cached_2d_error("Cached2D: only InputX and InputZ may be used inside the function", node.id);
+	}
+
+	return CompilationResult::make_success();
+}
+
+// Same checks as the SampledRange2D compile function, for paths that inline the node instead of compiling it.
+CompilationResult validate_sampled_range_2d_node(const ProgramGraph::Node &node, const NodeTypeDB &type_db) {
+	ZN_ASSERT(node.params.size() >= 4);
+	const Ref<VoxelGraphFunction> func = node.params[0];
+	const char *problem = validate_sampled_range_2d(
+			func, node.params[1].operator float(), node.params[2].operator float(), node.params[3].operator float()
+	);
+	if (problem == nullptr) {
+		ProgramGraph expanded;
+		const CompilationResult expand_result =
+				expand_graph(func->get_graph(), expanded, func->get_input_definitions(), nullptr, type_db, nullptr, false);
+		if (!expand_result.success) {
+			return make_cached_2d_error(
+					String("SampledRange2D subgraph: {0} (inner node {1})")
+							.format(varray(expand_result.message, expand_result.node_id)),
+					node.id
+			);
+		}
+		problem = validate_sampled_range_2d_contents(**func, expanded, type_db);
+	}
+	if (problem != nullptr) {
+		return make_cached_2d_error(String("SampledRange2D: ") + problem, node.id);
+	}
+	return CompilationResult::make_success();
+}
+
 // Replaces a function node with its contents in place, with equivalent connections to its surroundings.
 CompilationResult expand_function(
 		ProgramGraph &graph,
 		uint32_t node_id,
 		const NodeTypeDB &type_db,
-		GraphRemappingInfo *remap_info
+		GraphRemappingInfo *remap_info,
+		const bool expand_cached_2d
 ) {
 	ZN_PROFILE_SCOPE();
 	const ProgramGraph::Node &fnode = graph.get_node(node_id);
-	ZN_ASSERT(fnode.type_id == VoxelGraphFunction::NODE_FUNCTION);
+	ZN_ASSERT(is_function_expansion_node(fnode.type_id, expand_cached_2d));
+	if (fnode.type_id == VoxelGraphFunction::NODE_CACHED_2D) {
+		const CompilationResult valid = validate_cached_2d_node(fnode, type_db);
+		if (!valid.success) {
+			return valid;
+		}
+	}
+	const bool is_sampled_range = fnode.type_id == VoxelGraphFunction::NODE_SAMPLED_RANGE_2D;
+	if (is_sampled_range) {
+		const CompilationResult valid = validate_sampled_range_2d_node(fnode, type_db);
+		if (!valid.success) {
+			return valid;
+		}
+	}
 	ZN_ASSERT(fnode.params.size() >= 1);
 	Ref<VoxelGraphFunction> function = fnode.params[0];
 
@@ -830,7 +1046,8 @@ CompilationResult expand_function(
 	// Check I/Os are up to date
 	Span<const VoxelGraphFunction::Port> func_inputs = function->get_input_definitions();
 	Span<const VoxelGraphFunction::Port> func_outputs = function->get_output_definitions();
-	if (func_inputs.size() != fnode.inputs.size()) {
+	// SampledRange2D has fixed x, z and y ports, matched to the function's inputs by type
+	if (!is_sampled_range && func_inputs.size() != fnode.inputs.size()) {
 		return CompilationResult::make_error("Function inputs are not up to date.", node_id);
 	}
 	if (func_outputs.size() != fnode.outputs.size()) {
@@ -850,7 +1067,9 @@ CompilationResult expand_function(
 
 	// Copy nodes. I/O nodes are replaced with relays temporarily, they will be simplified out in a later pass.
 	fgraph.for_each_node_const(
-			[&graph, &type_db, &fn_to_expanded_node_ids, &nested_func_node_ids](const ProgramGraph::Node &src_node) {
+			[&graph, &type_db, &fn_to_expanded_node_ids, &nested_func_node_ids, expand_cached_2d](
+				const ProgramGraph::Node &src_node
+		) {
 				const NodeType &node_type = type_db.get_type(src_node.type_id);
 
 				// All nodes will have an unpacked equivalent
@@ -865,7 +1084,7 @@ CompilationResult expand_function(
 
 				fn_to_expanded_node_ids[src_node.id] = expanded_node->id;
 
-				if (expanded_node->type_id == VoxelGraphFunction::NODE_FUNCTION) {
+				if (is_function_expansion_node(expanded_node->type_id, expand_cached_2d)) {
 					nested_func_node_ids.push_back(expanded_node->id);
 				}
 			}
@@ -920,7 +1139,7 @@ CompilationResult expand_function(
 	StdVector<StdVector<ProgramGraph::PortLocation>> inputs_to_destinations;
 	inputs_to_destinations.resize(func_inputs.size());
 
-	for (unsigned int input_index = 0; input_index < fnode.inputs.size(); ++input_index) {
+	for (unsigned int input_index = 0; input_index < func_inputs.size(); ++input_index) {
 		StdVector<ProgramGraph::PortLocation> &in_destinations = inputs_to_destinations[input_index];
 
 		ZN_ASSERT(input_index < inputs_node_ids.size());
@@ -938,12 +1157,14 @@ CompilationResult expand_function(
 	// Create connections coming from nodes connected to inputs of the function.
 	for (unsigned int input_index = 0; input_index < inputs_to_destinations.size(); ++input_index) {
 		const StdVector<ProgramGraph::PortLocation> &destinations = inputs_to_destinations[input_index];
-		const ProgramGraph::Port &port = fnode.inputs[input_index];
+		const unsigned int port_index =
+				is_sampled_range ? get_sampled_range_2d_port(func_inputs[input_index].type) : input_index;
+		const ProgramGraph::Port &port = fnode.inputs[port_index];
 		if (port.connections.size() == 0) {
 			// Assign default input values
 			if (port.autoconnect_hint == VoxelGraphFunction::AUTO_CONNECT_NONE || !fnode.autoconnect_default_inputs) {
-				ZN_ASSERT(input_index < fnode.default_inputs.size());
-				const float defval = fnode.default_inputs[input_index];
+				ZN_ASSERT(port_index < fnode.default_inputs.size());
+				const float defval = fnode.default_inputs[port_index];
 				for (const ProgramGraph::PortLocation &dst : destinations) {
 					ProgramGraph::Node &dst_node = graph.get_node(dst.node_id);
 					ZN_ASSERT(dst.port_index < dst_node.default_inputs.size());
@@ -1040,7 +1261,7 @@ CompilationResult expand_function(
 
 	// Expand nested functions
 	for (const uint32_t nested_node_id : nested_func_node_ids) {
-		expand_function(graph, nested_node_id, type_db, remap_info);
+		expand_function(graph, nested_node_id, type_db, remap_info, expand_cached_2d);
 	}
 
 	CompilationResult result;
@@ -1048,17 +1269,22 @@ CompilationResult expand_function(
 	return result;
 }
 
-CompilationResult expand_functions(ProgramGraph &graph, const NodeTypeDB &type_db, GraphRemappingInfo *remap_info) {
+CompilationResult expand_functions(
+		ProgramGraph &graph,
+		const NodeTypeDB &type_db,
+		GraphRemappingInfo *remap_info,
+		const bool expand_cached_2d
+) {
 	StdVector<uint32_t> func_node_ids;
 
-	graph.for_each_node_const([&func_node_ids](const ProgramGraph::Node &node) {
-		if (node.type_id == VoxelGraphFunction::NODE_FUNCTION) {
+	graph.for_each_node_const([&func_node_ids, expand_cached_2d](const ProgramGraph::Node &node) {
+		if (is_function_expansion_node(node.type_id, expand_cached_2d)) {
 			func_node_ids.push_back(node.id);
 		}
 	});
 
 	for (const uint32_t node_id : func_node_ids) {
-		const CompilationResult result = expand_function(graph, node_id, type_db, remap_info);
+		const CompilationResult result = expand_function(graph, node_id, type_db, remap_info, expand_cached_2d);
 		if (!result.success) {
 			return result;
 		}
@@ -1290,7 +1516,7 @@ CompilationResult evaluate_single_node(
 		Span<const uint8_t> params_s = Runtime::read_params(program_s, pc);
 
 		pg::Runtime::ProcessBufferContext ctx(
-				to_span(input_indices), to_span(output_indices), params_s, to_span(buffers), false
+				to_span(input_indices), to_span(output_indices), params_s, to_span(buffers), false, 0
 		);
 		node_type.process_buffer_func(ctx);
 	}
@@ -1385,7 +1611,8 @@ CompilationResult expand_graph(
 		StdVector<uint32_t> *input_node_ids,
 		const NodeTypeDB &type_db,
 		GraphRemappingInfo *remap_info,
-		const bool enable_constant_reduction
+		const bool enable_constant_reduction,
+		const bool expand_cached_2d
 ) {
 	ZN_PROFILE_SCOPE();
 	// First make a copy of the graph which we'll modify
@@ -1393,7 +1620,7 @@ CompilationResult expand_graph(
 
 	apply_auto_connects(expanded_graph, input_defs, type_db);
 
-	CompilationResult func_expand_result = expand_functions(expanded_graph, type_db, remap_info);
+	CompilationResult func_expand_result = expand_functions(expanded_graph, type_db, remap_info, expand_cached_2d);
 	if (!func_expand_result.success) {
 		return func_expand_result;
 	}
@@ -1673,8 +1900,12 @@ CompilationResult Runtime::compile_preprocessed_graph(
 		const ProgramGraph::Node &node = graph.get_node(node_id);
 		const NodeType &type = type_db.get_type(node.type_id);
 
-		ZN_ASSERT(node.inputs.size() == type.inputs.size());
-		ZN_ASSERT(node.outputs.size() == type.outputs.size());
+		if (!type.uses_dynamic_runtime_ports) {
+			ZN_ASSERT(node.inputs.size() == type.inputs.size());
+			ZN_ASSERT(node.outputs.size() == type.outputs.size());
+		}
+		const uint32_t inputs_count = type.uses_dynamic_runtime_ports ? node.inputs.size() : type.inputs.size();
+		const uint32_t outputs_count = type.uses_dynamic_runtime_ports ? node.outputs.size() : type.outputs.size();
 
 		if (order_index == inner_group_start_index) {
 			program.inner_group_start_op_index = operations.size();
@@ -1760,20 +1991,27 @@ CompilationResult Runtime::compile_preprocessed_graph(
 		}
 
 		operations.push_back(node.type_id);
+		if (type.uses_dynamic_runtime_ports) {
+			ZN_ASSERT_RETURN_V(inputs_count <= std::numeric_limits<uint16_t>::max(), CompilationResult());
+			ZN_ASSERT_RETURN_V(outputs_count <= std::numeric_limits<uint16_t>::max(), CompilationResult());
+			operations.push_back(static_cast<uint16_t>(inputs_count));
+			operations.push_back(static_cast<uint16_t>(outputs_count));
+		}
 
 		// Inputs and outputs use a convention so we can have generic code for them.
 		// Parameters are more specific, and may be affected by alignment so better just do them by hand
 
 		// Add inputs
-		for (size_t j = 0; j < type.inputs.size(); ++j) {
-			const NodeType::Port &port = type.inputs[j];
+		for (size_t j = 0; j < inputs_count; ++j) {
 			uint16_t a;
 
 			if (node.inputs[j].connections.size() == 0) {
 				// No input, default it
 				ZN_ASSERT(j < node.default_inputs.size());
 				float defval = node.default_inputs[j];
-				a = mem.add_constant(defval, port.require_input_buffer_when_constant);
+				const bool require_input_buffer_when_constant =
+						type.uses_dynamic_runtime_ports ? true : type.inputs[j].require_input_buffer_when_constant;
+				a = mem.add_constant(defval, require_input_buffer_when_constant);
 
 			} else {
 				const ProgramGraph::PortLocation src_port = node.inputs[j].connections[0];
@@ -1800,7 +2038,7 @@ CompilationResult Runtime::compile_preprocessed_graph(
 		}
 
 		// Add outputs
-		for (size_t j = 0; j < type.outputs.size(); ++j) {
+		for (size_t j = 0; j < outputs_count; ++j) {
 			// Note, outputs of output nodes could be pinned, however since they are given a fake user, their lifespan
 			// is undeterminate and will never be re-used by memory allocation. This is better than pinning, because the
 			// buffer can be re-used several times before stopping at the output, while pinned buffers are always unique
@@ -2004,13 +2242,14 @@ CompilationResult Runtime::compile_preprocessed_graph(
 				const uint32_t node_id = order[order_index];
 				const ProgramGraph::Node &node = graph.get_node(node_id);
 				const NodeType &type = type_db.get_type(node.type_id);
+				const uint32_t outputs_count = type.uses_dynamic_runtime_ports ? node.outputs.size() : type.outputs.size();
 
 				uint16_t throwaway_data_index = 0;
 				bool has_throwaway_data = false;
 
 				// Allocate data to store outputs.
 				// Note, we don't allocate for inputs. The only way to allocate them is to pin them.
-				for (unsigned int output_index = 0; output_index < type.outputs.size(); ++output_index) {
+				for (unsigned int output_index = 0; output_index < outputs_count; ++output_index) {
 					const ProgramGraph::PortLocation dst_port{ node_id, output_index };
 					auto address_it = program.output_port_addresses.find(dst_port);
 					ZN_ASSERT(address_it != program.output_port_addresses.end());
@@ -2073,6 +2312,33 @@ CompilationResult Runtime::compile_preprocessed_graph(
 	CompilationResult result;
 	result.success = true;
 	return result;
+}
+
+// Checks the expanded graph of a SampledRange2D function. Returns a description of what is wrong, or null.
+const char *validate_sampled_range_2d_contents(
+		const VoxelGraphFunction &func,
+		const ProgramGraph &expanded,
+		const NodeTypeDB &type_db
+) {
+	if (expanded.find_node([](const ProgramGraph::Node &node) {
+			return node.type_id == VoxelGraphFunction::NODE_SAMPLED_RANGE_2D;
+		}) != ProgramGraph::NULL_ID) {
+		return "nested SampledRange2D is not supported";
+	}
+	if (expanded.find_node([&type_db, &func](const ProgramGraph::Node &node) {
+			if (type_db.get_type(node.type_id).category != CATEGORY_INPUT) {
+				return false;
+			}
+			for (const VoxelGraphFunction::Port &input : func.get_input_definitions()) {
+				if (input.type == static_cast<VoxelGraphFunction::NodeTypeID>(node.type_id)) {
+					return false;
+				}
+			}
+			return true;
+		}) != ProgramGraph::NULL_ID) {
+		return "the function uses an input missing from its input definitions";
+	}
+	return nullptr;
 }
 
 } // namespace zylann::voxel::pg

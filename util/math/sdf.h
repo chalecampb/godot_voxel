@@ -126,6 +126,14 @@ inline IntervalT<T> sdf_smooth_op(const IntervalT<T> b, const IntervalT<T> a, T 
 	const T v2 = smooth_op_func(b.min, a.max, s);
 	const T v3 = smooth_op_func(b.max, a.max, s);
 
+	if (interval_impl::is_nan(v0) || interval_impl::is_nan(v1) || interval_impl::is_nan(v2) ||
+		interval_impl::is_nan(v3)) {
+		// A corner is infinite and the operation gave NaN (for example `lerp` with an infinite operand multiplied by
+		// zero). `min` and `max` would silently drop NaN values and return a range that does not contain the
+		// result, so the range is unknown.
+		return IntervalT<T>::from_infinity();
+	}
+
 	const Vector2T<T> diag_b_min(-b.min, b.min);
 	const Vector2T<T> diag_b_max(-b.max, b.max);
 	const Vector2T<T> diag_a_min(a.min, -a.min);
@@ -149,6 +157,10 @@ inline IntervalT<T> sdf_smooth_op(const IntervalT<T> b, const IntervalT<T> a, T 
 			v5 = smooth_op_func(diag_a_max.y, diag_a_max.x, s);
 		} else {
 			v5 = smooth_op_func(diag_b_min.y, diag_b_min.x, s);
+		}
+
+		if (interval_impl::is_nan(v4) || interval_impl::is_nan(v5)) {
+			return IntervalT<T>::from_infinity();
 		}
 
 		return IntervalT<T>(min(v0, v1, v2, v3, v4, v5), max(v0, v1, v2, v3, v4, v5));

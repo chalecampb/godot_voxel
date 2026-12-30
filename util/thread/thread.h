@@ -36,6 +36,9 @@ public:
 	// Get ID of the current thread
 	static ID get_caller_id();
 
+	// True when called from the engine's main thread
+	static bool is_main_thread();
+
 private:
 	ThreadImpl *_impl = nullptr;
 };

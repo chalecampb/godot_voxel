@@ -38,6 +38,7 @@ Type                                                                            
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                          | [random_rotation](#i_random_rotation)                                              | true                       
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                          | [random_vertical_flip](#i_random_vertical_flip)                                    | false                      
 [Distribution](VoxelInstanceGenerator.md#enumerations)                                          | [scale_distribution](#i_scale_distribution)                                        | DISTRIBUTION_QUADRATIC (1) 
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                          | [snap_to_generator_sdf_discard_misses](#i_snap_to_generator_sdf_discard_misses)    | false                      
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                          | [snap_to_generator_sdf_enabled](#i_snap_to_generator_sdf_enabled)                  | false                      
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                            | [snap_to_generator_sdf_sample_count](#i_snap_to_generator_sdf_sample_count)        | 2                          
 [float](https://docs.godotengine.org/en/stable/classes/class_float.html)                        | [snap_to_generator_sdf_search_distance](#i_snap_to_generator_sdf_search_distance)  | 1.0                        
@@ -185,6 +186,10 @@ When enabled, instances will randomly be flipped upside down. This can be useful
 ### [Distribution](VoxelInstanceGenerator.md#enumerations)<span id="i_scale_distribution"></span> **scale_distribution** = DISTRIBUTION_QUADRATIC (1)
 
 Sets how random scales are distributed.
+
+### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_snap_to_generator_sdf_discard_misses"></span> **snap_to_generator_sdf_discard_misses** = false
+
+When enabled, instances for which snapping finds no ground (solid below, air above) within [snap_to_generator_sdf_search_distance](VoxelInstanceGenerator.md#i_snap_to_generator_sdf_search_distance) are removed instead of being moved to the closest sample.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_snap_to_generator_sdf_enabled"></span> **snap_to_generator_sdf_enabled** = false
 
